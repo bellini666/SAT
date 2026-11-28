@@ -229,6 +229,9 @@ DYNAMIC_MINIMUM_SETPOINT_VERSION_1 = 1
 DYNAMIC_MINIMUM_SETPOINT_VERSION_2 = 2
 
 
+INSIGHTS_STARTUP_DELAY_SECONDS = 60
+
+
 class HeatingCurveRecommendation(StrEnum):
     """Suggested heating curve adjustment."""
 

@@ -9,8 +9,10 @@ from custom_components.sat.efficiency import (
     COMPARISON_MINIMUM_DAYS,
     MINIMUM_DAYS,
     WINDOW_DAYS,
-    EfficiencyEvaluator,
     EfficiencyMonitor,
+    build_report,
+    merge_temperatures,
+    pair_days,
 )
 
 if TYPE_CHECKING:
@@ -47,10 +49,10 @@ def test_heat_demand_is_the_gas_above_the_baseload_per_degree_day() -> None:
     usage = [1.0] * 30 + [11.0] * 30
     temperatures = [18.0] * 30 + [8.0] * 30
 
-    report = EfficiencyEvaluator.report(
+    report = build_report(
         gas_rows(first, usage),
         "m³",
-        EfficiencyEvaluator.temperatures([temperature_rows(first, temperatures)]),
+        merge_temperatures([temperature_rows(first, temperatures)]),
         TODAY,
     )
 
@@ -66,26 +68,28 @@ def test_heat_demand_is_the_gas_above_the_baseload_per_degree_day() -> None:
 
 def test_a_period_needs_enough_days_and_degree_days() -> None:
     first = TODAY - timedelta(days=MINIMUM_DAYS - 1)
-    days = EfficiencyEvaluator.days(
+    report = build_report(
         gas_rows(first, [5.0] * (MINIMUM_DAYS - 1)),
-        EfficiencyEvaluator.temperatures([temperature_rows(first, [5.0] * (MINIMUM_DAYS - 1))]),
+        None,
+        merge_temperatures([temperature_rows(first, [5.0] * (MINIMUM_DAYS - 1))]),
+        TODAY,
     )
 
-    assert EfficiencyEvaluator.period(days) is None
+    assert report.current is None
 
 
 def test_days_without_a_temperature_or_with_a_meter_reset_are_dropped() -> None:
     first = TODAY - timedelta(days=3)
     gas = gas_rows(first, [4.0, -50.0, 4.0])
-    temperatures = EfficiencyEvaluator.temperatures([temperature_rows(first, [5.0, 5.0])])
+    temperatures = merge_temperatures([temperature_rows(first, [5.0, 5.0])])
 
-    assert [day.date for day in EfficiencyEvaluator.days(gas, temperatures)] == [first]
+    assert [day.date for day in pair_days(gas, temperatures)] == [first]
 
 
 def test_earlier_temperature_sources_take_precedence() -> None:
     first = TODAY - timedelta(days=1)
 
-    merged = EfficiencyEvaluator.temperatures(
+    merged = merge_temperatures(
         [temperature_rows(first, [5.0]), temperature_rows(first, [9.0, 7.0])]
     )
 
@@ -98,10 +102,10 @@ def test_change_compares_with_the_same_period_a_year_earlier() -> None:
     usage = [10.0] * WINDOW_DAYS + [12.0] * WINDOW_DAYS
     temperatures = [8.0] * count
 
-    report = EfficiencyEvaluator.report(
+    report = build_report(
         gas_rows(first, usage),
         None,
-        EfficiencyEvaluator.temperatures([temperature_rows(first, temperatures)]),
+        merge_temperatures([temperature_rows(first, temperatures)]),
         TODAY,
     )
 
@@ -113,10 +117,9 @@ def test_change_compares_with_the_same_period_a_year_earlier() -> None:
 
 async def test_the_monitor_without_a_gas_meter_keeps_an_empty_report(hass: HomeAssistant) -> None:
     monitor = EfficiencyMonitor("entry", None, ["sensor.outside"])
-    cancel = monitor.async_start(hass)
+    monitor.hass = hass
 
     await monitor.async_refresh()
-    cancel()
 
     assert monitor.report.current is None
     assert monitor.report.unit is None
@@ -141,10 +144,9 @@ async def test_the_monitor_reads_the_statistics_of_the_gas_meter(
     monkeypatch.setattr("custom_components.sat.efficiency.get_instance", lambda _hass: Instance())
     hass.config.components.add("recorder")
     monitor = EfficiencyMonitor("entry", METER, ["sensor.outside", "weather.home"])
-    cancel = monitor.async_start(hass)
+    monitor.hass = hass
 
     await monitor.async_refresh()
-    cancel()
 
     assert monitor.report.unit == "m³"
     assert monitor.report.current is not None

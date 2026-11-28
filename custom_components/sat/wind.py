@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from homeassistant.components import sensor, weather
 from homeassistant.components.recorder import DOMAIN as RECORDER_DOMAIN
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.statistics import StatisticsRow, statistics_during_period
+from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     STATE_UNAVAILABLE,
@@ -25,13 +25,10 @@ from .const import DOMAIN
 from .helpers import float_value, is_state_stale
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from homeassistant.core import HomeAssistant, State
 
 WIND_SMOOTHING_WINDOW_SECONDS = 3600.0
 WIND_HISTORY_INTERVAL_SECONDS = 3600.0
-WIND_HISTORY_STARTUP_DELAY_SECONDS = 60
 WIND_SPEED_UNITS = frozenset(unit.value for unit in UnitOfSpeed)
 
 
@@ -49,18 +46,6 @@ class WindMonitor:
     def __init__(
         self, wind_sensor: str | None, outside_entity_ids: list[str], max_age_seconds: float
     ) -> None:
-        self._entity_ids = self.sources(wind_sensor, outside_entity_ids)
-        self._max_age_seconds = max_age_seconds
-        self._observations: deque[tuple[float, WindReading]] = deque()
-
-    @property
-    def entity_ids(self) -> list[str]:
-        """Return the wind sources in order of preference."""
-        return self._entity_ids
-
-    @staticmethod
-    def sources(wind_sensor: str | None, outside_entity_ids: list[str]) -> list[str]:
-        """Return the wind sources in order of preference."""
         entity_ids = (
             [wind_sensor]
             if wind_sensor is not None
@@ -71,9 +56,11 @@ class WindMonitor:
             ]
         )
 
-        return sorted(
+        self.entity_ids = sorted(
             entity_ids, key=lambda entity_id: not entity_id.startswith(f"{sensor.DOMAIN}.")
         )
+        self._max_age_seconds = max_age_seconds
+        self._observations: deque[tuple[float, WindReading]] = deque()
 
     @property
     def reading(self) -> WindReading | None:
@@ -97,7 +84,7 @@ class WindMonitor:
             self._observations.popleft()
 
     def _read(self, hass: HomeAssistant) -> WindReading | None:
-        for entity_id in self._entity_ids:
+        for entity_id in self.entity_ids:
             state = hass.states.get(entity_id)
             if (
                 state is None
@@ -128,6 +115,11 @@ class WindMonitor:
         return SpeedConverter.convert(speed, unit, UnitOfSpeed.KILOMETERS_PER_HOUR)
 
 
+def wind_hour(timestamp: float) -> float:
+    """Return the start of the hour that holds the timestamp."""
+    return float(int(timestamp // WIND_HISTORY_INTERVAL_SECONDS) * WIND_HISTORY_INTERVAL_SECONDS)
+
+
 class WindHistory:
     """Hourly mean wind speeds from the long-term statistics of the recorder."""
 
@@ -137,32 +129,11 @@ class WindHistory:
             entity_id for entity_id in sources if entity_id.startswith(f"{sensor.DOMAIN}.")
         ]
 
-    @staticmethod
-    def hour(timestamp: float) -> float:
-        """Return the start of the hour that holds the timestamp."""
-        return float(
-            int(timestamp // WIND_HISTORY_INTERVAL_SECONDS) * WIND_HISTORY_INTERVAL_SECONDS
-        )
-
-    @staticmethod
-    def hourly(
-        rows: Mapping[str, list[StatisticsRow]], statistic_ids: list[str]
-    ) -> dict[float, WindReading]:
-        """Merge the hourly means, where an earlier statistic takes precedence over a later one."""
-        readings: dict[float, WindReading] = {}
-
-        for statistic_id in statistic_ids:
-            for row in rows.get(statistic_id, []):
-                if (mean := row.get("mean")) is not None:
-                    readings.setdefault(
-                        WindHistory.hour(row["start"]),
-                        WindReading(speed=round(mean, 1), entity_id=statistic_id),
-                    )
-
-        return readings
-
     async def async_hourly(self, hass: HomeAssistant, start: float) -> dict[float, WindReading]:
-        """Return the hourly mean wind speeds since the start, or nothing without a recorder."""
+        """Return the hourly mean wind speeds since the start, or nothing without a recorder.
+
+        An earlier statistic takes precedence over a later one for the same hour.
+        """
         if RECORDER_DOMAIN not in hass.config.components:
             return {}
 
@@ -177,7 +148,7 @@ class WindHistory:
         rows = await get_instance(hass).async_add_executor_job(
             statistics_during_period,
             hass,
-            dt_util.utc_from_timestamp(self.hour(start)),
+            dt_util.utc_from_timestamp(wind_hour(start)),
             None,
             set(statistic_ids),
             "hour",
@@ -185,4 +156,13 @@ class WindHistory:
             {"mean"},
         )
 
-        return self.hourly(rows, statistic_ids)
+        readings: dict[float, WindReading] = {}
+        for statistic_id in statistic_ids:
+            for row in rows.get(statistic_id, []):
+                if (mean := row.get("mean")) is not None:
+                    readings.setdefault(
+                        wind_hour(row["start"]),
+                        WindReading(speed=round(mean, 1), entity_id=statistic_id),
+                    )
+
+        return readings

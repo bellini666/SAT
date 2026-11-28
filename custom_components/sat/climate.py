@@ -93,6 +93,7 @@ from .const import (
     DYNAMIC_MINIMUM_SETPOINT_VERSION_2,
     HEATER_STARTUP_TIMEFRAME,
     HEATING_MODE_ECO,
+    INSIGHTS_STARTUP_DELAY_SECONDS,
     MINIMUM_RELATIVE_MODULATION,
     MINIMUM_SETPOINT,
     OPTIONS_DEFAULTS,
@@ -110,12 +111,14 @@ from .curve_advisor import (
     HeatingCurveAdviceSample,
     HeatingCurveAdvisor,
 )
+from .efficiency import REFRESH_INTERVAL as EFFICIENCY_REFRESH_INTERVAL
 from .efficiency import EfficiencyMonitor
 from .entity import SatEntity
 from .errors import Error, Errors
 from .helpers import convert_time_str_to_seconds, float_value, is_state_stale, state_age_seconds
 from .manufacturers.geminox import Geminox
 from .relative_modulation import RelativeModulation, RelativeModulationState
+from .seasonal_curve import REFRESH_INTERVAL as SEASONAL_CURVE_REFRESH_INTERVAL
 from .seasonal_curve import SeasonalCurveMonitor
 from .summer_simmer import SummerSimmer
 from .util import (
@@ -124,7 +127,7 @@ from .util import (
     create_pid_controller,
     create_pwm_controller,
 )
-from .wind import WIND_HISTORY_STARTUP_DELAY_SECONDS, WindHistory, WindMonitor
+from .wind import WindHistory, WindMonitor
 from .wind_sensitivity import (
     WIND_SENSITIVITY_UPDATE_INTERVAL,
     WindSensitivityMonitor,
@@ -397,12 +400,25 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         await self.minimum_setpoint.async_initialize(self.hass, self._config_entry.entry_id)
         await self.curve_advisor.async_added_to_hass(self.hass, self._config_entry.entry_id, time())
         await self.wind_sensitivity.async_added_to_hass(self.hass, self._config_entry.entry_id)
-        self.async_on_remove(self.seasonal_curve.async_start(self.hass))
-        self.async_on_remove(self.efficiency.async_start(self.hass))
+        for monitor, interval in (
+            (self.seasonal_curve, SEASONAL_CURVE_REFRESH_INTERVAL),
+            (self.efficiency, EFFICIENCY_REFRESH_INTERVAL),
+        ):
+            monitor.hass = self.hass
+            self.async_on_remove(
+                async_call_later(
+                    self.hass, INSIGHTS_STARTUP_DELAY_SECONDS, HassJob(monitor.async_refresh)
+                )
+            )
+            self.async_on_remove(
+                async_track_time_interval(
+                    self.hass, monitor.async_refresh, interval, cancel_on_shutdown=True
+                )
+            )
         self.async_on_remove(
             async_call_later(
                 self.hass,
-                WIND_HISTORY_STARTUP_DELAY_SECONDS,
+                INSIGHTS_STARTUP_DELAY_SECONDS,
                 HassJob(self._async_backfill_curve_advisor_wind),
             )
         )
@@ -1348,7 +1364,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self.wind_sensitivity.update(self.curve_advisor.advice.wind_days, dt_util.now().date())
 
     def _record_curve_advice_sample(self, now: float) -> None:
-        """Feed the heating curve advisor while the boiler heats on the request of this climate."""
+        """Feed the advisor while the boiler heats for a room that holds its target."""
         if self._coordinator.flame_active and not self._coordinator.hot_water_active:
             self._flame_last_active = monotonic()
 
@@ -1357,6 +1373,17 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
         self._error_history.record(self.error, now)
 
+        driving_error = self.max_error
+        driving_room = driving_error.entity_id
+        if driving_room == self.entity_id:
+            history, target_changed_at = self._error_history, self._curve_target_changed_at
+        elif (
+            area := self.areas.get(driving_room)
+        ) is not None and driving_error.current is not None:
+            history, target_changed_at = area.error_history, area.target_changed_at
+        else:
+            return
+
         sun_state = self.hass.states.get("sun.sun")
         sun_elevation = (
             float_value(sun_state.attributes.get("elevation")) if sun_state is not None else None
@@ -1364,12 +1391,13 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
         if (
             self._coordinator.hot_water_active
-            or self.max_error.entity_id != self.entity_id
             or self.requested_setpoint <= COLD_SETPOINT
             or self._flame_last_active is None
             or monotonic() - self._flame_last_active > self.pwm.maximum_cycle_seconds
             or (sun_elevation is not None and sun_elevation >= RECOMMENDATION_MAXIMUM_SUN_ELEVATION)
-            or not self._error_history.holds_target()
+            or not history.holds_target()
+            or target_changed_at is None
+            or now - target_changed_at < HEATING_CURVE_SETTLE_SECONDS
             or now - self._curve_target_changed_at < HEATING_CURVE_SETTLE_SECONDS
             or (shape := self.heating_curve.shape) is None
         ):
@@ -1595,10 +1623,10 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
                 self.pid.update_integral(self.max_error, self.heating_curve.value)
 
-            self._record_curve_advice_sample(time())
-
             # Control our areas
             await self.areas.async_control_heating_loops()
+
+            self._record_curve_advice_sample(time())
 
             # Control our dynamic minimum setpoint (version 1)
             if not self._coordinator.hot_water_active and self._coordinator.flame_active:

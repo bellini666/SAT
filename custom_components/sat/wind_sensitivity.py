@@ -59,50 +59,39 @@ class WindSensitivity:
         return round(self.sensitivity * 1000, 1) if self.sensitivity is not None else None
 
 
-class WindSensitivityEvaluator:
-    """Fit the coefficient of each day as calm coefficient x (1 + sensitivity x wind speed)."""
-
-    @staticmethod
-    def spread(days: list[WindDay]) -> float | None:
-        """Return how far the windiest third of the days lies above the calmest third."""
-        if len(days) < MINIMUM_DAYS_FOR_SPREAD:
-            return None
-
+def fit_wind_sensitivity(days: list[WindDay]) -> WindSensitivity:
+    """Return the robust fit over the days, or only the day count until the wind varied."""
+    spread = None
+    if len(days) >= MINIMUM_DAYS_FOR_SPREAD:
         speeds = sorted(day.wind_speed for day in days)
         third = len(speeds) // 3
+        spread = round(float(median(speeds[-third:]) - median(speeds[:third])), 1)
 
-        return round(float(median(speeds[-third:]) - median(speeds[:third])), 1)
+    if (
+        len(days) < WIND_SENSITIVITY_MINIMUM_DAYS
+        or spread is None
+        or spread < WIND_SENSITIVITY_MINIMUM_SPREAD
+    ):
+        return WindSensitivity(day_count=len(days), wind_spread=spread)
 
-    @staticmethod
-    def fit(days: list[WindDay]) -> WindSensitivity:
-        """Return the robust fit over the days, or only the day count until the wind varied."""
-        spread = WindSensitivityEvaluator.spread(days)
+    slopes = [
+        (second.coefficient - first.coefficient) / (second.wind_speed - first.wind_speed)
+        for first, second in combinations(days, 2)
+        if abs(second.wind_speed - first.wind_speed) >= WIND_SENSITIVITY_MINIMUM_PAIR_SPREAD
+    ]
 
-        if (
-            len(days) < WIND_SENSITIVITY_MINIMUM_DAYS
-            or spread is None
-            or spread < WIND_SENSITIVITY_MINIMUM_SPREAD
-        ):
-            return WindSensitivity(day_count=len(days), wind_spread=spread)
+    slope = float(median(slopes))
+    calm_coefficient = float(median(day.coefficient - slope * day.wind_speed for day in days))
 
-        slopes = [
-            (second.coefficient - first.coefficient) / (second.wind_speed - first.wind_speed)
-            for first, second in combinations(days, 2)
-            if abs(second.wind_speed - first.wind_speed) >= WIND_SENSITIVITY_MINIMUM_PAIR_SPREAD
-        ]
+    if calm_coefficient <= 0:
+        return WindSensitivity(day_count=len(days), wind_spread=spread)
 
-        slope = float(median(slopes))
-        calm_coefficient = float(median(day.coefficient - slope * day.wind_speed for day in days))
-
-        if calm_coefficient <= 0:
-            return WindSensitivity(day_count=len(days), wind_spread=spread)
-
-        return WindSensitivity(
-            day_count=len(days),
-            wind_spread=spread,
-            calm_coefficient=round(calm_coefficient, 2),
-            sensitivity=round(clamp(slope / calm_coefficient, 0.0, WIND_SENSITIVITY_MAXIMUM), 4),
-        )
+    return WindSensitivity(
+        day_count=len(days),
+        wind_spread=spread,
+        calm_coefficient=round(calm_coefficient, 2),
+        sensitivity=round(clamp(slope / calm_coefficient, 0.0, WIND_SENSITIVITY_MAXIMUM), 4),
+    )
 
 
 class WindSensitivityMonitor:
@@ -134,7 +123,7 @@ class WindSensitivityMonitor:
     def sensitivity(self) -> WindSensitivity:
         """Fit over the kept days, refreshed when they change."""
         if self._sensitivity is None:
-            self._sensitivity = WindSensitivityEvaluator.fit(self.days)
+            self._sensitivity = fit_wind_sensitivity(self.days)
 
         return self._sensitivity
 

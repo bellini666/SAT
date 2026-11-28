@@ -13,7 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, HeatingCurveConfidence, HeatingCurveRecommendation
 from .helpers import clamp, weighted_median
-from .wind import WindHistory, WindReading
+from .wind import WindReading, wind_hour
 from .wind_sensitivity import WindDay
 
 if TYPE_CHECKING:
@@ -95,7 +95,7 @@ class HeatingCurveAdvice:
 
 
 class ErrorHistory:
-    """Recent temperature errors of the main room, to tell whether it holds its target."""
+    """Recent temperature errors of a room, to tell whether it holds its target."""
 
     def __init__(self) -> None:
         self._samples: deque[tuple[float, float]] = deque()
@@ -200,7 +200,7 @@ class HeatingCurveAdvisor:
         for index, sample in enumerate(self._samples):
             if (
                 sample.wind is None
-                and (wind := hourly.get(WindHistory.hour(sample.timestamp))) is not None
+                and (wind := hourly.get(wind_hour(sample.timestamp))) is not None
             ):
                 self._samples[index] = replace(sample, wind=wind)
                 filled += 1

@@ -310,7 +310,6 @@ class SatOutsideTemperatureSensor(SatClimateEntity, SensorEntity):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
 
     def __init__(
         self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry, climate: SatClimate
@@ -318,6 +317,7 @@ class SatOutsideTemperatureSensor(SatClimateEntity, SensorEntity):
         super().__init__(coordinator, config_entry, climate)
 
         self._attr_unique_id = f"{config_entry.entry_id}-outside-temperature"
+        self._attr_native_unit_of_measurement = climate.native_temperature_unit
 
     @override
     @property

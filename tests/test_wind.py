@@ -8,12 +8,14 @@ import pytest
 from custom_components.sat.wind import WindHistory, WindMonitor, WindReading
 from custom_components.sat.wind_sensitivity import (
     WindDay,
-    WindSensitivityEvaluator,
     WindSensitivityMonitor,
+    fit_wind_sensitivity,
     wind_sensitivity_store,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from homeassistant.components.recorder.statistics import StatisticsRow
     from homeassistant.core import HomeAssistant
 
@@ -21,10 +23,18 @@ WIND = "sensor.wind"
 WEATHER = "weather.home"
 
 
-def test_the_wind_sensor_is_preferred_over_the_outside_weather_entity() -> None:
-    assert WindMonitor.sources(WIND, ["sensor.outside", WEATHER]) == [WIND]
-    assert WindMonitor.sources(None, ["sensor.outside", WEATHER]) == [WEATHER]
-    assert WindMonitor.sources(None, ["sensor.outside"]) == []
+@pytest.mark.parametrize(
+    ("wind_sensor", "outside", "sources"),
+    [
+        (WIND, ["sensor.outside", WEATHER], [WIND]),
+        (None, ["sensor.outside", WEATHER], [WEATHER]),
+        (None, ["sensor.outside"], []),
+    ],
+)
+def test_the_wind_sensor_is_preferred_over_the_outside_weather_entity(
+    wind_sensor: str | None, outside: list[str], sources: list[str]
+) -> None:
+    assert WindMonitor(wind_sensor, outside, 0).entity_ids == sources
 
 
 async def test_sensor_speed_is_converted_to_kilometers_per_hour(hass: HomeAssistant) -> None:
@@ -80,13 +90,25 @@ async def test_unusable_wind_states_are_skipped(
     assert monitor.reading is None
 
 
-def test_earlier_statistics_take_precedence_in_the_hourly_history() -> None:
+async def test_earlier_statistics_take_precedence_in_the_hourly_history(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
     rows: dict[str, list[StatisticsRow]] = {
         "sensor.first": [{"start": 3600.0, "mean": 10.04}],
         "sensor.second": [{"start": 3600.0, "mean": 99.0}, {"start": 7200.0, "mean": 8.0}],
     }
 
-    assert WindHistory.hourly(rows, ["sensor.first", "sensor.second"]) == {
+    class Instance:
+        async def async_add_executor_job(
+            self, _target: Callable[..., object], *_args: object
+        ) -> object:
+            return rows
+
+    monkeypatch.setattr("custom_components.sat.wind.get_instance", lambda _hass: Instance())
+    hass.config.components.add("recorder")
+    history = WindHistory("entry", ["sensor.first", "sensor.second"])
+
+    assert await history.async_hourly(hass, 0.0) == {
         3600.0: WindReading(speed=10.0, entity_id="sensor.first"),
         7200.0: WindReading(speed=8.0, entity_id="sensor.second"),
     }
@@ -104,7 +126,7 @@ def day(index: int, wind_speed: float, coefficient: float) -> WindDay:
 def test_sensitivity_needs_days_with_varying_wind() -> None:
     calm = [day(index, 10.0, 2.0) for index in range(1, 9)]
 
-    fit = WindSensitivityEvaluator.fit(calm)
+    fit = fit_wind_sensitivity(calm)
 
     assert fit.sensitivity is None
     assert fit.day_count == 8
@@ -117,7 +139,7 @@ def test_sensitivity_is_the_extra_heat_per_kilometer_per_hour_of_wind() -> None:
         for index, speed in enumerate(range(5, 45, 5), 1)
     ]
 
-    fit = WindSensitivityEvaluator.fit(days)
+    fit = fit_wind_sensitivity(days)
 
     assert fit.calm_coefficient == pytest.approx(2.0, abs=0.01)
     assert fit.sensitivity == pytest.approx(0.01, abs=0.0005)

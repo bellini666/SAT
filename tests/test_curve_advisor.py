@@ -14,7 +14,7 @@ from custom_components.sat.curve_advisor import (
     HeatingCurveAdvisor,
     curve_advisor_store,
 )
-from custom_components.sat.wind import WindHistory, WindReading
+from custom_components.sat.wind import WindReading, wind_hour
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -151,7 +151,7 @@ def test_backfill_gives_samples_the_wind_of_their_hour() -> None:
     assert advisor.first_timestamp_without_wind == START
 
     reading = WindReading(speed=12.0, entity_id="sensor.wind")
-    filled = advisor.backfill_wind({WindHistory.hour(START): reading})
+    filled = advisor.backfill_wind({wind_hour(START): reading})
 
     assert filled > 0
     assert advisor.advice.daily_wind_speeds != {}

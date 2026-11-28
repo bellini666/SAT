@@ -10,9 +10,12 @@ import pytest
 from homeassistant.components.climate import HVACMode
 from homeassistant.core import State
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from pytest_homeassistant.common import MockConfigEntry, mock_restore_cache
 
+from custom_components.sat.climate import SatClimate
 from custom_components.sat.const import (
+    CONF_ROOMS,
     CONF_WIND_SENSOR_ENTITY_ID,
     DOMAIN,
     HeatingCurveRecommendation,
@@ -23,30 +26,42 @@ from custom_components.sat.curve_advisor import (
     RECOMMENDATION_STEADY_WINDOW_SECONDS,
     ErrorHistory,
 )
-from custom_components.sat.errors import Error
-from custom_components.sat.wind import WindHistory, WindReading
+from custom_components.sat.wind import WindReading, wind_hour
 from tests.const import DEFAULT_USER_DATA
 
 if TYPE_CHECKING:
-    from homeassistant.core import HomeAssistant
+    from collections.abc import Awaitable, Callable
 
-    from custom_components.sat.climate import SatClimate
+    from homeassistant.core import HomeAssistant
+    from homeassistant.util.unit_system import UnitSystem
+
+    from custom_components.sat.area import Area
     from custom_components.sat.fake import SatFakeCoordinator
 
 INSIDE = "sensor.test_inside_sensor"
 OUTSIDE = "sensor.test_outside_sensor"
 WIND = "sensor.test_wind_sensor"
+BEDROOM = "climate.bedroom"
 TRANSLATIONS = Path(__file__).parents[1] / "custom_components/sat/translations/en.json"
 
 
+type Blocker = Callable[
+    [HomeAssistant, SatClimate, SatFakeCoordinator, pytest.MonkeyPatch], Awaitable[None]
+]
+
+
 async def setup_entry(
-    hass: HomeAssistant, options: dict[str, Any] | None = None
+    hass: HomeAssistant,
+    options: dict[str, Any] | None = None,
+    data: dict[str, Any] | None = None,
 ) -> MockConfigEntry:
     hass.states.async_set(INSIDE, "20.9")
     hass.states.async_set(OUTSIDE, "5.0")
     hass.states.async_set("sun.sun", "below_horizon", {"elevation": -10.0})
 
-    entry = MockConfigEntry(domain=DOMAIN, data=DEFAULT_USER_DATA, options=options or {})
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={**DEFAULT_USER_DATA, **(data or {})}, options=options or {}
+    )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -62,7 +77,7 @@ async def heat_steadily(climate: SatClimate, coordinator: SatFakeCoordinator) ->
     climate.heating_curve.update(21.0, 5.0)
 
     now = time()
-    climate._target_temperature_changed_at = now - 2 * HEATING_CURVE_SETTLE_SECONDS
+    climate._curve_target_changed_at = now - 2 * HEATING_CURVE_SETTLE_SECONDS
     climate._error_history = ErrorHistory()
     for index in range(7):
         climate._error_history.record(
@@ -99,36 +114,81 @@ async def test_steady_heating_records_a_sample_and_implies_a_coefficient(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_no_sample_while_the_room_has_not_held_its_target(hass: HomeAssistant) -> None:
-    entry = await setup_entry(hass)
-    climate = entry.runtime_data.climate
-    now = await heat_steadily(climate, entry.runtime_data.coordinator)
+async def room_has_not_held_its_target(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
     climate._error_history = ErrorHistory()
 
-    climate._record_curve_advice_sample(now)
 
-    assert climate.curve_advisor.advice.sample_count == 0
-    assert climate.implied_curve_coefficient is None
+async def target_just_changed(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    climate._curve_target_changed_at = time()
 
 
-async def test_no_sample_while_the_house_settles_after_a_target_change(
+async def sun_is_up(
     hass: HomeAssistant,
+    _climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 5.0})
+
+
+async def boiler_never_burned(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await coordinator.async_set_heater_state(DeviceState.OFF)
+    climate._flame_last_active = None
+
+
+async def hot_water_runs(
+    _hass: HomeAssistant,
+    _climate: SatClimate,
+    coordinator: SatFakeCoordinator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(type(coordinator), "hot_water_active", property(lambda _self: True))
+
+
+async def heating_is_off(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await climate.async_set_hvac_mode(HVACMode.OFF)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        room_has_not_held_its_target,
+        target_just_changed,
+        sun_is_up,
+        boiler_never_burned,
+        hot_water_runs,
+        heating_is_off,
+    ],
+    ids=lambda block: block.__name__,
+)
+async def test_no_sample_while_the_curve_cannot_be_judged(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, block: Blocker
 ) -> None:
     entry = await setup_entry(hass)
     climate = entry.runtime_data.climate
-    now = await heat_steadily(climate, entry.runtime_data.coordinator)
-    climate._target_temperature_changed_at = now
-
-    climate._record_curve_advice_sample(now)
-
-    assert climate.curve_advisor.advice.sample_count == 0
-
-
-async def test_no_sample_while_the_sun_is_up(hass: HomeAssistant) -> None:
-    entry = await setup_entry(hass)
-    climate = entry.runtime_data.climate
-    now = await heat_steadily(climate, entry.runtime_data.coordinator)
-    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 5.0})
+    coordinator = entry.runtime_data.coordinator
+    now = await heat_steadily(climate, coordinator)
+    await block(hass, climate, coordinator, monkeypatch)
 
     climate._record_curve_advice_sample(now)
 
@@ -166,53 +226,64 @@ async def test_no_sample_once_the_boiler_has_stopped_burning_for_a_whole_cycle(
     assert climate.curve_advisor.advice.sample_count == 2
 
 
-async def test_no_sample_when_the_boiler_never_burned(hass: HomeAssistant) -> None:
-    entry = await setup_entry(hass)
-    climate = entry.runtime_data.climate
-    coordinator = entry.runtime_data.coordinator
-    now = await heat_steadily(climate, coordinator)
-    await coordinator.async_set_heater_state(DeviceState.OFF)
-    climate._flame_last_active = None
-
-    climate._record_curve_advice_sample(now)
-
-    assert climate.curve_advisor.advice.sample_count == 0
-
-
-async def test_no_sample_while_another_room_drives_the_boiler(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = await setup_entry(hass)
-    climate = entry.runtime_data.climate
-    now = await heat_steadily(climate, entry.runtime_data.coordinator)
-    monkeypatch.setattr(
-        type(climate), "max_error", property(lambda _self: Error("climate.bedroom", 1.5))
+async def heat_for_a_bedroom(hass: HomeAssistant) -> tuple[SatClimate, Area, float]:
+    """Heat while the bedroom, not the main room, has the largest error."""
+    hass.states.async_set(
+        BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": 19.8}
     )
-
-    climate._record_curve_advice_sample(now)
-
-    assert climate.curve_advisor.advice.sample_count == 0
-
-
-async def test_no_sample_while_the_boiler_heats_hot_water(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entry = await setup_entry(hass)
+    entry = await setup_entry(hass, data={CONF_ROOMS: [BEDROOM]})
     climate = entry.runtime_data.climate
-    coordinator = entry.runtime_data.coordinator
-    now = await heat_steadily(climate, coordinator)
-    monkeypatch.setattr(type(coordinator), "hot_water_active", property(lambda _self: True))
-
-    climate._record_curve_advice_sample(now)
-
-    assert climate.curve_advisor.advice.sample_count == 0
-
-
-async def test_no_sample_while_heating_is_off(hass: HomeAssistant) -> None:
-    entry = await setup_entry(hass)
-    climate = entry.runtime_data.climate
+    assert isinstance(climate, SatClimate)
     now = await heat_steadily(climate, entry.runtime_data.coordinator)
-    await climate.async_set_hvac_mode(HVACMode.OFF)
+    climate._error_history = ErrorHistory()
+
+    area = climate.areas.get(BEDROOM)
+    assert area is not None
+    assert climate.max_error.entity_id == BEDROOM
+    area.error_history = ErrorHistory()
+    area.target_changed_at = now - 2 * HEATING_CURVE_SETTLE_SECONDS
+    for index in range(7):
+        area.error_history.record(0.2, now - RECOMMENDATION_STEADY_WINDOW_SECONDS + index * 300.0)
+
+    return climate, area, now
+
+
+async def test_a_sample_is_recorded_while_a_secondary_room_that_held_its_target_drives(
+    hass: HomeAssistant,
+) -> None:
+    climate, _area, now = await heat_for_a_bedroom(hass)
+
+    climate._record_curve_advice_sample(now)
+
+    assert climate.curve_advisor.advice.sample_count == 1
+
+
+async def test_no_sample_while_the_driving_room_has_no_reading(hass: HomeAssistant) -> None:
+    climate, area, now = await heat_for_a_bedroom(hass)
+    hass.states.async_set(
+        BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": None}
+    )
+    hass.states.async_set(INSIDE, "21.3")
+
+    area.error_history.record(0.0, now)
+    climate._record_curve_advice_sample(now)
+
+    assert climate.max_error.entity_id == BEDROOM
+    assert climate.max_error.current is None
+    assert climate.curve_advisor.advice.sample_count == 0
+
+
+@pytest.mark.parametrize("unsteady", ["history", "target", "main target"])
+async def test_no_sample_while_the_driving_room_has_not_held_its_target(
+    hass: HomeAssistant, unsteady: str
+) -> None:
+    climate, area, now = await heat_for_a_bedroom(hass)
+    if unsteady == "history":
+        area.error_history = ErrorHistory()
+    elif unsteady == "target":
+        area.target_changed_at = now
+    else:
+        climate._curve_target_changed_at = now
 
     climate._record_curve_advice_sample(now)
 
@@ -275,6 +346,29 @@ async def test_outside_temperature_and_wind_speed_follow_their_sources(
     assert wind is not None
     assert wind.state == "36.0"
     assert wind.attributes["source"] == WIND
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("unit_system", "state", "unit"),
+    [(METRIC_SYSTEM, "5.0", "\N{DEGREE SIGN}C"), (US_CUSTOMARY_SYSTEM, "41.0", "\N{DEGREE SIGN}F")],
+)
+async def test_outside_temperature_keeps_the_unit_of_its_source(
+    hass: HomeAssistant, unit_system: UnitSystem, state: str, unit: str
+) -> None:
+    hass.config.units = unit_system
+    hass.states.async_set(INSIDE, "69.0")
+    hass.states.async_set(OUTSIDE, state)
+    entry = MockConfigEntry(domain=DOMAIN, data=DEFAULT_USER_DATA)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    outside = hass.states.get(entity_id_of(hass, entry, "outside-temperature"))
+
+    assert outside is not None
+    assert outside.state == state
+    assert outside.attributes["unit_of_measurement"] == unit
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -368,7 +462,7 @@ async def test_the_wind_of_samples_recorded_without_it_is_filled_in_from_statist
     reading = WindReading(speed=18.0, entity_id=WIND)
 
     async def hourly(_hass: HomeAssistant, _start: float) -> dict[float, WindReading]:
-        return {WindHistory.hour(now): reading}
+        return {wind_hour(now): reading}
 
     monkeypatch.setattr(climate._wind_history, "async_hourly", hourly)
 
@@ -385,3 +479,32 @@ async def test_the_control_loop_feeds_the_advisor(hass: HomeAssistant) -> None:
     await climate.async_control_heating_loop()
 
     assert climate.curve_advisor.advice.sample_count == 1
+
+
+async def test_the_control_loop_tracks_the_target_of_each_room(hass: HomeAssistant) -> None:
+    hass.states.async_set(
+        BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": 19.8}
+    )
+    entry = await setup_entry(hass, data={CONF_ROOMS: [BEDROOM]})
+    climate = entry.runtime_data.climate
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    area = climate.areas.get(BEDROOM)
+    assert area is not None
+
+    await climate.async_control_heating_loop()
+    first_changed_at = area.target_changed_at
+    await climate.async_control_heating_loop()
+
+    assert first_changed_at is not None
+    assert area.target_changed_at == first_changed_at
+    assert area.error_history.holds_target() is False
+
+    hass.states.async_set(
+        BEDROOM, HVACMode.HEAT, {"temperature": 22.0, "current_temperature": 19.8}
+    )
+    area.target_changed_at = 0.0
+    await climate.async_control_heating_loop()
+
+    assert area.target_changed_at is not None
+    assert area.target_changed_at > 0.0

@@ -9,8 +9,9 @@ from custom_components.sat.const import DOMAIN
 from custom_components.sat.seasonal_curve import (
     MINIMUM_DAYS,
     MINIMUM_HOURS,
-    SeasonalCurveEvaluator,
     SeasonalCurveMonitor,
+    fit_season,
+    pair_hours,
 )
 
 if TYPE_CHECKING:
@@ -38,7 +39,7 @@ def test_pairing_drops_hours_missing_either_statistic() -> None:
         {"start": START + 2 * HOUR, "mean": 0.0},
     ]
 
-    paired = SeasonalCurveEvaluator.pair(rows([2.0, 2.5, 3.0]), temperatures)
+    paired = pair_hours(rows([2.0, 2.5, 3.0]), temperatures)
 
     assert [(hour.coefficient, hour.outside_temperature) for hour in paired] == [
         (2.0, 5.0),
@@ -47,9 +48,9 @@ def test_pairing_drops_hours_missing_either_statistic() -> None:
 
 
 def test_the_fit_waits_for_enough_hours_and_days() -> None:
-    hours = SeasonalCurveEvaluator.pair(season(MINIMUM_HOURS - 1), season(MINIMUM_HOURS - 1))
+    hours = pair_hours(season(MINIMUM_HOURS - 1), season(MINIMUM_HOURS - 1))
 
-    fit = SeasonalCurveEvaluator.fit(hours)
+    fit = fit_season(hours)
 
     assert fit.coefficient is None
     assert fit.hours == MINIMUM_HOURS - 1
@@ -61,9 +62,7 @@ def test_the_fit_is_the_coefficient_weighted_by_how_cold_it_was() -> None:
     coefficients = [2.0] * count
     temperatures = [10.0] * count
 
-    fit = SeasonalCurveEvaluator.fit(
-        SeasonalCurveEvaluator.pair(rows(coefficients), rows(temperatures))
-    )
+    fit = fit_season(pair_hours(rows(coefficients), rows(temperatures)))
 
     assert fit.coefficient == 2.0
     assert fit.days >= MINIMUM_DAYS
@@ -75,9 +74,7 @@ def test_a_coefficient_that_differs_between_cold_and_mild_weather_is_a_mismatch(
     temperatures = [0.0] * (count // 2) + [12.0] * (count // 2)
     coefficients = [3.0] * (count // 2) + [2.0] * (count // 2)
 
-    fit = SeasonalCurveEvaluator.fit(
-        SeasonalCurveEvaluator.pair(rows(coefficients), rows(temperatures))
-    )
+    fit = fit_season(pair_hours(rows(coefficients), rows(temperatures)))
 
     assert fit.cold_coefficient == 3.0
     assert fit.mild_coefficient == 2.0
@@ -117,10 +114,9 @@ async def test_the_monitor_fits_the_statistics_of_the_sensors(
     )
     hass.config.components.add("recorder")
     monitor = SeasonalCurveMonitor(entry.entry_id)
-    cancel = monitor.async_start(hass)
+    monitor.hass = hass
 
     await monitor.async_refresh()
-    cancel()
 
     assert monitor.fit.coefficient == 2.0
     assert monitor.fit.hours == count
@@ -128,10 +124,9 @@ async def test_the_monitor_fits_the_statistics_of_the_sensors(
 
 async def test_the_monitor_without_a_recorder_keeps_an_empty_fit(hass: HomeAssistant) -> None:
     monitor = SeasonalCurveMonitor("entry")
-    cancel = monitor.async_start(hass)
+    monitor.hass = hass
 
     await monitor.async_refresh()
-    cancel()
 
     assert monitor.fit.coefficient is None
     assert monitor.fit.hours == 0

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from time import time
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.climate import HVACMode
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 
 from .const import CONF_ROOMS
+from .curve_advisor import ErrorHistory
 from .errors import Error, Errors
 from .helpers import float_value
 from .util import (
@@ -48,6 +50,9 @@ class Area:
         self.heating_curve: HeatingCurve = create_heating_curve_controller(
             config_data, config_options
         )
+        self.error_history = ErrorHistory()
+        self.target_changed_at: float | None = None
+        self._observed_target: float | None = None
 
     @property
     def id(self) -> str:
@@ -110,11 +115,19 @@ class Area:
 
     async def async_control_heating_loop(self, _time: datetime | None = None) -> None:
         """Asynchronously control the heating loop."""
-        if self.error is None or self.heating_curve.value is None:
+        if (error := self.error) is None or self.heating_curve.value is None:
             return
 
+        now = time()
+        if (target := self.target_temperature) != self._observed_target:
+            self._observed_target = target
+            self.target_changed_at = now
+
+        if error.current is not None:
+            self.error_history.record(error.value, now)
+
         # Control the integral (if exceeded the time limit)
-        self.pid.update_integral(self.error, self.heating_curve.value)
+        self.pid.update_integral(error, self.heating_curve.value)
 
 
 class Areas:
@@ -142,6 +155,9 @@ class Areas:
 
     def items(self) -> list[str]:
         return self._entity_ids
+
+    def get(self, entity_id: str) -> Area | None:
+        return next((area for area in self._areas if area.id == entity_id), None)
 
     async def async_added_to_hass(self, hass: HomeAssistant) -> None:
         for area in self._areas:
