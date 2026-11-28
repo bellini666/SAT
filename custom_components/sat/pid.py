@@ -202,22 +202,21 @@ class PID:
         :param alpha1: First low-pass filter parameter (0..1).
         :param alpha2: Second low-pass filter parameter (0..1).
         """
-        if error.current is None:
-            return
-
         now = monotonic()
-        entity_samples = self._samples.setdefault(error.entity_id, deque())
 
-        if entity_samples:
-            if now - entity_samples[-1][0] < (self._sample_time_limit or 1):
-                return
+        if error.current is not None:
+            entity_samples = self._samples.setdefault(error.entity_id, deque())
 
-            if step := round(abs(error.current - entity_samples[-1][1]), 3):
-                self._sensor_steps[error.entity_id] = min(
-                    step, self._sensor_steps.get(error.entity_id, step)
-                )
+            if entity_samples:
+                if now - entity_samples[-1][0] < (self._sample_time_limit or 1):
+                    return
 
-        entity_samples.append((now, error.current))
+                if step := round(abs(error.current - entity_samples[-1][1]), 3):
+                    self._sensor_steps[error.entity_id] = min(
+                        step, self._sensor_steps.get(error.entity_id, step)
+                    )
+
+            entity_samples.append((now, error.current))
 
         for entity_id, other_samples in list(self._samples.items()):
             while other_samples and now - other_samples[0][0] > DERIVATIVE_WINDOW_MAXIMUM_SECONDS:
@@ -237,7 +236,11 @@ class PID:
                 DERIVATIVE_WINDOW_MINIMUM_SECONDS,
                 DERIVATIVE_WINDOW_MAXIMUM_SECONDS,
             )
-            samples = [sample for sample in entity_samples if now - sample[0] <= window]
+            samples = [
+                sample
+                for sample in self._samples.get(error.entity_id, ())
+                if now - sample[0] <= window
+            ]
             if (
                 len(samples) >= DERIVATIVE_MINIMUM_SAMPLES
                 and now - samples[0][0] >= DERIVATIVE_MINIMUM_SPAN_RATIO * window

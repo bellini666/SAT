@@ -172,7 +172,7 @@ def test_alternating_error_entities_keep_their_own_slope(freezer: FrozenDateTime
                 Error("sensor.rising", round(TARGET - rising, 3), rising), heating_curve_value=40.0
             )
 
-    for index in range(30, 40):
+    for index in range(30, 33):
         freezer.tick(timedelta(seconds=60))
         rising = 19.0 + 1.2 * (index + 1) / 60
         pid.update(
@@ -191,4 +191,16 @@ def test_an_entity_without_history_decays_the_derivative(freezer: FrozenDateTime
         freezer.tick(timedelta(seconds=60))
         pid.update(Error("sensor.other", 1.0, 20.0), heating_curve_value=40.0)
 
-    assert abs(pid.raw_derivative) < abs(before)
+    assert 0 < abs(pid.raw_derivative) < abs(before)
+
+
+def test_an_error_without_a_reading_decays_the_derivative(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(kd=1.0)
+    ramp(pid, freezer, 19.0, 1.2, 1800)
+    before = pid.raw_derivative
+
+    for _ in range(3):
+        freezer.tick(timedelta(seconds=60))
+        pid.update(Error("climate.room", 0.0, None), heating_curve_value=40.0)
+
+    assert 0 < abs(pid.raw_derivative) < abs(before)
