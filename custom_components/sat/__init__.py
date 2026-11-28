@@ -158,6 +158,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: SatConfigEntry) -> None
     await minimum_setpoint_store(hass, entry.entry_id).async_remove()
     await flame_store(hass, entry.entry_id).async_remove()
     await boiler_health_store(hass, entry.entry_id).async_remove()
+    for issue in ("boiler_pressure", "boiler_pressure_trend"):
+        ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
 
     mqtt_coordinators = {
         MODE_MQTT_EMS: SatEmsMqttCoordinator,

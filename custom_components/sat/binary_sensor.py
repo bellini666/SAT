@@ -439,7 +439,7 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
     async def async_added_to_hass(self) -> None:
         if (last_state := await self.async_get_last_state()) is not None:
             attributes = last_state.attributes
-            self._last_seen_pressure = float_value(attributes.get("last_seen_pressure_timestamp"))
+            self._last_seen_pressure = dt_util.utcnow().timestamp()
             self._smoothed_pressure = float_value(attributes.get("smoothed_pressure"))
 
         await super().async_added_to_hass()
@@ -481,7 +481,7 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
         self._track_active_state(now)
 
         if raw_pressure is None:
-            self._attr_is_on = (
+            self._attr_is_on = self._attr_is_on is True or (
                 self._last_seen_pressure is not None
                 and self._maximum_age > 0
                 and (now - self._last_seen_pressure) > self._maximum_age
@@ -512,8 +512,9 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
             else:
                 self._drop_rate_suspended_until = None
 
-        if self._drop_rate_suspended_until is None and (drop_rate := self._drop_rate()) is not None:
-            self._last_drop_rate = round(drop_rate, 3)
+        if self._drop_rate_suspended_until is None:
+            drop_rate = self._drop_rate()
+            self._last_drop_rate = None if drop_rate is None else round(drop_rate, 3)
 
         problem = (
             self._smoothed_pressure < self._minimum_pressure

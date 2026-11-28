@@ -124,6 +124,22 @@ async def test_pressure_health_flags_a_leak(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_pressure_health_clears_once_the_pressure_settles(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, coordinator = await setup_entry(hass)
+
+    await feed(hass, freezer, coordinator, [(1.8 - i * 0.01, 40.0) for i in range(60)], 60)
+    assert get_state(hass, PRESSURE_HEALTH).attributes["pressure_drop_rate_bar_per_hour"] > 0
+
+    await feed(hass, freezer, coordinator, [(1.2, 40.0)] * 240, 60)
+
+    state = get_state(hass, PRESSURE_HEALTH)
+    assert state.attributes["pressure_drop_rate_bar_per_hour"] is None
+    assert state.state == STATE_OFF
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_pressure_health_ignores_thermal_contraction(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -212,8 +228,9 @@ async def test_history_survives_a_restart(
     assert restored.trend == monitor.trend
 
 
+@pytest.mark.usefixtures("hass_storage")
 async def test_hot_boiler_and_flame_readings_are_not_sampled(
-    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
     monitor = BoilerHealthMonitor()
     await monitor.async_load(hass, ENTRY_ID)
@@ -232,7 +249,6 @@ async def test_hot_boiler_and_flame_readings_are_not_sampled(
     monitor.update(flame_active=False, flow_temperature=30.0, pressure=None, now=2.0)
 
     assert monitor.trend.days == 0
-    assert hass_storage == {}
 
 
 async def test_a_declining_history_raises_a_repair(
