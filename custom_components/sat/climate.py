@@ -88,11 +88,13 @@ from .const import (
     DOMAIN,
     DYNAMIC_MINIMUM_SETPOINT_VERSION_1,
     DYNAMIC_MINIMUM_SETPOINT_VERSION_2,
+    HEATER_STARTUP_TIMEFRAME,
     HEATING_MODE_ECO,
     MINIMUM_RELATIVE_MODULATION,
     MINIMUM_SETPOINT,
     OPTIONS_DEFAULTS,
     PWM_HYSTERESIS,
+    PWM_IGNITION_TIMEOUT_SECONDS,
     BoilerStatus,
     InsideSource,
     PWMStatus,
@@ -130,7 +132,10 @@ ATTR_PRE_ACTIVITY_TEMPERATURE = "pre_activity_temperature"
 # How long the last control setpoint is refreshed while inputs are missing,
 # before the boiler goes back to the room thermostat
 INPUTS_MISSING_GRACE_PERIOD = timedelta(minutes=10)
-TARGET_CHANGE_SATURATION_WINDOW = timedelta(minutes=5)
+# The floor is only known after the ignition wait and warm-up, so the window has to span both
+TARGET_CHANGE_SATURATION_WINDOW = timedelta(
+    minutes=5, seconds=PWM_IGNITION_TIMEOUT_SECONDS + HEATER_STARTUP_TIMEFRAME
+)
 
 INSIDE_FALLBACK_DELAY = timedelta(minutes=2)
 

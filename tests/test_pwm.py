@@ -12,7 +12,7 @@ from homeassistant.components.climate import HVACMode
 from homeassistant.core import State
 from pytest_homeassistant.common import MockConfigEntry, mock_restore_cache
 
-from custom_components.sat.climate import SatClimate
+from custom_components.sat.climate import TARGET_CHANGE_SATURATION_WINDOW, SatClimate
 from custom_components.sat.const import (
     CONF_DYNAMIC_MINIMUM_SETPOINT,
     CONF_DYNAMIC_MINIMUM_SETPOINT_VERSION,
@@ -893,11 +893,32 @@ async def test_a_saturated_duty_cycle_after_a_target_change_leaves_pwm(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_a_saturated_duty_cycle_after_a_delayed_ignition_leaves_pwm(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, climate, coordinator = await saturated_climate(hass)
+
+    with patch.object(
+        type(coordinator), "flame_active", new_callable=PropertyMock, return_value=False
+    ):
+        await climate.async_set_pulse_width_modulation(enabled=True)
+        await climate.async_control_heating_loop()
+        freezer.tick(timedelta(minutes=5))
+        await climate.async_control_heating_loop()
+
+    await climate.async_control_heating_loop()
+    freezer.tick(timedelta(seconds=HEATER_STARTUP_TIMEFRAME + 1))
+    await climate.async_control_heating_loop()
+
+    assert not climate.pwm.enabled
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_a_saturated_duty_cycle_long_after_a_target_change_keeps_pwm(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
     entry, climate, _ = await saturated_climate(hass)
-    freezer.tick(timedelta(minutes=6))
+    freezer.tick(TARGET_CHANGE_SATURATION_WINDOW + timedelta(minutes=1))
 
     await climate.async_set_pulse_width_modulation(enabled=True)
     await climate.async_control_heating_loop()
