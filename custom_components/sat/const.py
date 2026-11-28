@@ -76,6 +76,8 @@ CONF_TARGET_TEMPERATURE_STEP = "target_temperature_step"
 CONF_INSIDE_SENSOR_ENTITY_ID = "inside_sensor_entity_id"
 CONF_OUTSIDE_SENSOR_ENTITY_ID = "outside_sensor_entity_id"
 CONF_HUMIDITY_SENSOR_ENTITY_ID = "humidity_sensor_entity_id"
+CONF_WIND_SENSOR_ENTITY_ID = "wind_sensor_entity_id"
+CONF_GAS_METER_ENTITY_ID = "gas_meter_entity_id"
 
 CONF_HEATING_MODE = "heating_mode"
 CONF_HEATING_SYSTEM = "heating_system"
@@ -127,6 +129,8 @@ OPTIONS_DEFAULTS: dict[str, Any] = {
     CONF_WINDOW_SENSORS: [],
     CONF_THERMAL_COMFORT: False,
     CONF_HUMIDITY_SENSOR_ENTITY_ID: None,
+    CONF_WIND_SENSOR_ENTITY_ID: None,
+    CONF_GAS_METER_ENTITY_ID: None,
     CONF_PUSH_SETPOINT_TO_THERMOSTAT: False,
     CONF_SYNC_CLIMATES_WITH_MODE: True,
     CONF_SYNC_CLIMATES_WITH_PRESET: False,
@@ -223,3 +227,23 @@ class PWMStatus(StrEnum):
 # Dynamic minimum setpoint versions
 DYNAMIC_MINIMUM_SETPOINT_VERSION_1 = 1
 DYNAMIC_MINIMUM_SETPOINT_VERSION_2 = 2
+
+
+INSIGHTS_STARTUP_DELAY_SECONDS = 60
+
+
+class HeatingCurveRecommendation(StrEnum):
+    """Suggested heating curve adjustment."""
+
+    INCREASE = "increase"
+    DECREASE = "decrease"
+    HOLD = "hold"
+    INSUFFICIENT_SAMPLES = "insufficient_samples"
+
+
+class HeatingCurveConfidence(StrEnum):
+    """Trust level of a heating curve recommendation."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"

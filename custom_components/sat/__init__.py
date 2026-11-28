@@ -28,12 +28,14 @@ from .climate import SatClimate
 from .config_flow import SatFlowHandler
 from .const import (
     CONF_DEVICE,
+    CONF_GAS_METER_ENTITY_ID,
     CONF_MAXIMUM_BOILER_PRESSURE,
     CONF_MAXIMUM_PRESSURE_DROP_RATE,
     CONF_MINIMUM_BOILER_PRESSURE,
     CONF_MODE,
     CONF_NAME,
     CONF_PRESSURE_MAX_VALUE_AGE,
+    CONF_WIND_SENSOR_ENTITY_ID,
     DOMAIN,
     MODE_MQTT_EMS,
     MODE_MQTT_OPENTHERM,
@@ -41,12 +43,14 @@ from .const import (
     SETUP_FAILED_ISSUE_DELAY,
 )
 from .coordinator_factory import SatDataUpdateCoordinatorFactory
+from .curve_advisor import curve_advisor_store
 from .flame import flame_store
 from .minimum_setpoint import minimum_setpoint_store
 from .mqtt import mqtt_store
 from .mqtt.ems import SatEmsMqttCoordinator
 from .mqtt.opentherm import SatOpenThermMqttCoordinator
 from .services import async_setup_services
+from .wind_sensitivity import wind_sensitivity_store
 
 if TYPE_CHECKING:
     from homeassistant.helpers.typing import ConfigType
@@ -160,6 +164,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: SatConfigEntry) -> None
     await boiler_health_store(hass, entry.entry_id).async_remove()
     for issue in ("boiler_pressure", "boiler_pressure_trend"):
         ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
+    await curve_advisor_store(hass, entry.entry_id).async_remove()
+    await wind_sensitivity_store(hass, entry.entry_id).async_remove()
 
     mqtt_coordinators = {
         MODE_MQTT_EMS: SatEmsMqttCoordinator,
@@ -301,6 +307,10 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 CONF_PRESSURE_MAX_VALUE_AGE,
             ):
                 new_options.setdefault(key, OPTIONS_DEFAULTS[key])
+
+        if entry.version < 15:
+            new_options.setdefault(CONF_WIND_SENSOR_ENTITY_ID, None)
+            new_options.setdefault(CONF_GAS_METER_ENTITY_ID, None)
 
         hass.config_entries.async_update_entry(
             entry, version=SatFlowHandler.VERSION, data=new_data, options=new_options

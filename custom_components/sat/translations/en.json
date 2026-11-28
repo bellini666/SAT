@@ -227,7 +227,9 @@
           "overshoot_protection": "Overshoot Protection (with PWM)",
           "sensor_max_value_age": "Temperature Sensor maximum value age",
           "window_minimum_open_time": "Minimum time for window to be open",
-          "default_hvac_mode": "Mode when nothing can be restored"
+          "default_hvac_mode": "Mode when nothing can be restored",
+          "wind_sensor_entity_id": "Wind Sensor",
+          "gas_meter_entity_id": "Gas Meter"
         },
         "data_description": {
           "cycles_per_hour": "The maximum amount of duty cycles per hour.",
@@ -235,7 +237,9 @@
           "overshoot_protection": "Enable overshoot protection with Pulse Width Modulation (PWM) to prevent boiler temperature overshooting.",
           "sensor_max_value_age": "The maximum age of the temperature sensor value before considering it as a stall.",
           "window_minimum_open_time": "The minimum time a window must be open before the system reacts.",
-          "default_hvac_mode": "HVAC mode used on the first start, or when no saved state is available."
+          "default_hvac_mode": "HVAC mode used on the first start, or when no saved state is available.",
+          "wind_sensor_entity_id": "Optional wind speed sensor or weather entity. Pick the sustained wind speed, not gusts. When empty, the wind speed of a weather entity among the outside sensors is used.",
+          "gas_meter_entity_id": "Optional gas meter sensor with long-term statistics, used to measure the weather-corrected heat demand of the house."
         },
         "description": "For fine-tuning and customization.",
         "title": "System Configuration",
@@ -642,6 +646,30 @@
       },
       "boiler_pressure": {
         "name": "Boiler pressure"
+      },
+      "outside_temperature": {
+        "name": "Outside temperature"
+      },
+      "wind_speed": {
+        "name": "Wind speed"
+      },
+      "implied_curve_coefficient": {
+        "name": "Implied curve coefficient"
+      },
+      "seasonal_curve_coefficient": {
+        "name": "Seasonal curve coefficient"
+      },
+      "heating_efficiency": {
+        "name": "Heating efficiency"
+      },
+      "heating_curve_recommendation": {
+        "name": "Heating curve recommendation",
+        "state": {
+          "increase": "Increase",
+          "decrease": "Decrease",
+          "hold": "Hold",
+          "insufficient_samples": "Insufficient samples"
+        }
       }
     },
     "button": {

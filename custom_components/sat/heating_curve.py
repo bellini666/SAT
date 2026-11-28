@@ -27,13 +27,14 @@ class HeatingCurve:
         self._optimal_coefficient = None
         self._coefficient_derivative = None
         self._last_heating_curve_value = None
+        self._shape = None
         self._optimal_coefficients = deque(maxlen=5)
 
     def update(self, target_temperature: float, outside_temperature: float) -> None:
         """Calculate the heating curve based on the outside temperature."""
-        heating_curve_value = self.calculate(target_temperature, outside_temperature)
+        self._shape = self.calculate(target_temperature, outside_temperature)
         self._last_heating_curve_value = round(
-            self.base_offset + ((self._coefficient / 4) * heating_curve_value), 1
+            self.base_offset + ((self._coefficient / 4) * self._shape), 1
         )
 
     def calculate_coefficient(
@@ -115,6 +116,15 @@ class HeatingCurve:
     @property
     def coefficient_derivative(self) -> float | None:
         return self._coefficient_derivative
+
+    @property
+    def coefficient(self) -> float:
+        return self._coefficient
+
+    @property
+    def shape(self) -> float | None:
+        """Return the unscaled curve value the current value was derived from."""
+        return self._shape
 
     @property
     def value(self) -> float | None:

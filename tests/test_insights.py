@@ -1,0 +1,510 @@
+"""Tests for the heating curve advisor hooks of the climate and the insight sensors."""
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from time import monotonic, time
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from homeassistant.components.climate import HVACMode
+from homeassistant.core import State
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
+from pytest_homeassistant.common import MockConfigEntry, mock_restore_cache
+
+from custom_components.sat.climate import SatClimate
+from custom_components.sat.const import (
+    CONF_ROOMS,
+    CONF_WIND_SENSOR_ENTITY_ID,
+    DOMAIN,
+    HeatingCurveRecommendation,
+)
+from custom_components.sat.coordinator import DeviceState
+from custom_components.sat.curve_advisor import (
+    HEATING_CURVE_SETTLE_SECONDS,
+    RECOMMENDATION_STEADY_WINDOW_SECONDS,
+    ErrorHistory,
+)
+from custom_components.sat.wind import WindReading, wind_hour
+from tests.const import DEFAULT_USER_DATA
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from homeassistant.core import HomeAssistant
+    from homeassistant.util.unit_system import UnitSystem
+
+    from custom_components.sat.area import Area
+    from custom_components.sat.fake import SatFakeCoordinator
+
+INSIDE = "sensor.test_inside_sensor"
+OUTSIDE = "sensor.test_outside_sensor"
+WIND = "sensor.test_wind_sensor"
+BEDROOM = "climate.bedroom"
+TRANSLATIONS = Path(__file__).parents[1] / "custom_components/sat/translations/en.json"
+
+
+type Blocker = Callable[
+    [HomeAssistant, SatClimate, SatFakeCoordinator, pytest.MonkeyPatch], Awaitable[None]
+]
+
+
+async def setup_entry(
+    hass: HomeAssistant,
+    options: dict[str, Any] | None = None,
+    data: dict[str, Any] | None = None,
+) -> MockConfigEntry:
+    hass.states.async_set(INSIDE, "20.9")
+    hass.states.async_set(OUTSIDE, "5.0")
+    hass.states.async_set("sun.sun", "below_horizon", {"elevation": -10.0})
+
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={**DEFAULT_USER_DATA, **(data or {})}, options=options or {}
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    return entry
+
+
+async def heat_steadily(climate: SatClimate, coordinator: SatFakeCoordinator) -> float:
+    """Heat on the request of the climate while the room holds its target; return the time."""
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await coordinator.async_set_heater_state(DeviceState.ON)
+    climate.heating_curve.update(21.0, 5.0)
+
+    now = time()
+    climate._curve_target_changed_at = now - 2 * HEATING_CURVE_SETTLE_SECONDS
+    climate._error_history = ErrorHistory()
+    for index in range(7):
+        climate._error_history.record(
+            0.1, now - RECOMMENDATION_STEADY_WINDOW_SECONDS + index * 300.0
+        )
+
+    return now
+
+
+def entity_id_of(hass: HomeAssistant, entry: MockConfigEntry, suffix: str) -> str:
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}-{suffix}"
+    )
+    assert entity_id is not None
+
+    return entity_id
+
+
+async def test_steady_heating_records_a_sample_and_implies_a_coefficient(
+    hass: HomeAssistant,
+) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    now = await heat_steadily(climate, entry.runtime_data.coordinator)
+
+    climate._record_curve_advice_sample(now)
+
+    shape = climate.heating_curve.shape
+    assert shape is not None
+    assert climate.curve_advisor.advice.sample_count == 1
+    assert climate.implied_curve_coefficient == pytest.approx(
+        climate.heating_curve.coefficient + 4 * climate.pid.output / shape, abs=0.01
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def room_has_not_held_its_target(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    climate._error_history = ErrorHistory()
+
+
+async def target_just_changed(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    climate._curve_target_changed_at = time()
+
+
+async def sun_is_up(
+    hass: HomeAssistant,
+    _climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 5.0})
+
+
+async def boiler_never_burned(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await coordinator.async_set_heater_state(DeviceState.OFF)
+    climate._flame_last_active = None
+
+
+async def hot_water_runs(
+    _hass: HomeAssistant,
+    _climate: SatClimate,
+    coordinator: SatFakeCoordinator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(type(coordinator), "hot_water_active", property(lambda _self: True))
+
+
+async def heating_is_off(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await climate.async_set_hvac_mode(HVACMode.OFF)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        room_has_not_held_its_target,
+        target_just_changed,
+        sun_is_up,
+        boiler_never_burned,
+        hot_water_runs,
+        heating_is_off,
+    ],
+    ids=lambda block: block.__name__,
+)
+async def test_no_sample_while_the_curve_cannot_be_judged(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, block: Blocker
+) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    coordinator = entry.runtime_data.coordinator
+    now = await heat_steadily(climate, coordinator)
+    await block(hass, climate, coordinator, monkeypatch)
+
+    climate._record_curve_advice_sample(now)
+
+    assert climate.curve_advisor.advice.sample_count == 0
+
+
+async def test_a_sample_is_recorded_without_a_sun_entity(hass: HomeAssistant) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    now = await heat_steadily(climate, entry.runtime_data.coordinator)
+    hass.states.async_remove("sun.sun")
+
+    climate._record_curve_advice_sample(now)
+
+    assert climate.curve_advisor.advice.sample_count == 1
+
+
+async def test_no_sample_once_the_boiler_has_stopped_burning_for_a_whole_cycle(
+    hass: HomeAssistant,
+) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    coordinator = entry.runtime_data.coordinator
+    now = await heat_steadily(climate, coordinator)
+
+    climate._record_curve_advice_sample(now)
+    await coordinator.async_set_heater_state(DeviceState.OFF)
+    climate._record_curve_advice_sample(now + 120)
+
+    assert climate.curve_advisor.advice.sample_count == 2
+
+    climate._flame_last_active = monotonic() - climate.pwm.maximum_cycle_seconds - 1
+    climate._record_curve_advice_sample(now + 240)
+
+    assert climate.curve_advisor.advice.sample_count == 2
+
+
+async def heat_for_a_bedroom(hass: HomeAssistant) -> tuple[SatClimate, Area, float]:
+    """Heat while the bedroom, not the main room, has the largest error."""
+    hass.states.async_set(
+        BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": 19.8}
+    )
+    entry = await setup_entry(hass, data={CONF_ROOMS: [BEDROOM]})
+    climate = entry.runtime_data.climate
+    assert isinstance(climate, SatClimate)
+    now = await heat_steadily(climate, entry.runtime_data.coordinator)
+    climate._error_history = ErrorHistory()
+
+    area = climate.areas.get(BEDROOM)
+    assert area is not None
+    assert climate.max_error.entity_id == BEDROOM
+    area.error_history = ErrorHistory()
+    area.target_changed_at = now - 2 * HEATING_CURVE_SETTLE_SECONDS
+    for index in range(7):
+        area.error_history.record(0.2, now - RECOMMENDATION_STEADY_WINDOW_SECONDS + index * 300.0)
+
+    return climate, area, now
+
+
+async def test_a_sample_is_recorded_while_a_secondary_room_that_held_its_target_drives(
+    hass: HomeAssistant,
+) -> None:
+    climate, _area, now = await heat_for_a_bedroom(hass)
+
+    climate._record_curve_advice_sample(now)
+
+    assert climate.curve_advisor.advice.sample_count == 1
+
+
+async def test_no_sample_while_the_driving_room_has_no_reading(hass: HomeAssistant) -> None:
+    climate, area, now = await heat_for_a_bedroom(hass)
+    hass.states.async_set(
+        BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": None}
+    )
+    hass.states.async_set(INSIDE, "21.3")
+
+    area.error_history.record(0.0, now)
+    climate._record_curve_advice_sample(now)
+
+    assert climate.max_error.entity_id == BEDROOM
+    assert climate.max_error.current is None
+    assert climate.curve_advisor.advice.sample_count == 0
+
+
+@pytest.mark.parametrize("unsteady", ["history", "target", "main target"])
+async def test_no_sample_while_the_driving_room_has_not_held_its_target(
+    hass: HomeAssistant, unsteady: str
+) -> None:
+    climate, area, now = await heat_for_a_bedroom(hass)
+    if unsteady == "history":
+        area.error_history = ErrorHistory()
+    elif unsteady == "target":
+        area.target_changed_at = now
+    else:
+        climate._curve_target_changed_at = now
+
+    climate._record_curve_advice_sample(now)
+
+    assert climate.curve_advisor.advice.sample_count == 0
+
+
+async def test_the_implied_coefficient_is_unknown_once_the_control_loop_stops_measuring(
+    hass: HomeAssistant,
+) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    now = await heat_steadily(climate, entry.runtime_data.coordinator)
+    climate._record_curve_advice_sample(now)
+    assert climate.implied_curve_coefficient is not None
+
+    await climate.async_set_hvac_mode(HVACMode.OFF)
+    await climate.async_control_heating_loop()
+
+    assert climate.implied_curve_coefficient is None
+
+
+async def test_measurement_sensors_reach_long_term_statistics(hass: HomeAssistant) -> None:
+    entry = await setup_entry(hass)
+    registry = er.async_get(hass)
+
+    for suffix in (
+        "heating-curve",
+        "error-value",
+        "outside-temperature",
+        "wind-speed",
+        "implied-curve-coefficient",
+    ):
+        entity = registry.async_get(entity_id_of(hass, entry, suffix))
+        assert entity is not None
+        assert entity.capabilities == {"state_class": "measurement"}
+
+    for suffix in ("seasonal-curve-coefficient", "heating-efficiency"):
+        entity = registry.async_get(entity_id_of(hass, entry, suffix))
+        assert entity is not None
+        assert "state_class" not in (entity.capabilities or {})
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_outside_temperature_and_wind_speed_follow_their_sources(
+    hass: HomeAssistant,
+) -> None:
+    hass.states.async_set(WIND, "10", {"unit_of_measurement": "m/s"})
+    entry = await setup_entry(hass, {CONF_WIND_SENSOR_ENTITY_ID: WIND})
+    climate = entry.runtime_data.climate
+
+    await climate.async_control_heating_loop()
+    climate.async_write_ha_state()
+    await hass.async_block_till_done()
+
+    outside = hass.states.get(entity_id_of(hass, entry, "outside-temperature"))
+    wind = hass.states.get(entity_id_of(hass, entry, "wind-speed"))
+    assert outside is not None
+    assert outside.state == "5.0"
+    assert wind is not None
+    assert wind.state == "36.0"
+    assert wind.attributes["source"] == WIND
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("unit_system", "state", "unit"),
+    [(METRIC_SYSTEM, "5.0", "\N{DEGREE SIGN}C"), (US_CUSTOMARY_SYSTEM, "41.0", "\N{DEGREE SIGN}F")],
+)
+async def test_outside_temperature_keeps_the_unit_of_its_source(
+    hass: HomeAssistant, unit_system: UnitSystem, state: str, unit: str
+) -> None:
+    hass.config.units = unit_system
+    hass.states.async_set(INSIDE, "69.0")
+    hass.states.async_set(OUTSIDE, state)
+    entry = MockConfigEntry(domain=DOMAIN, data=DEFAULT_USER_DATA)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    outside = hass.states.get(entity_id_of(hass, entry, "outside-temperature"))
+
+    assert outside is not None
+    assert outside.state == state
+    assert outside.attributes["unit_of_measurement"] == unit
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_recommendation_sensor_is_a_translated_enum(hass: HomeAssistant) -> None:
+    entry = await setup_entry(hass)
+
+    state = hass.states.get(entity_id_of(hass, entry, "heating-curve-recommendation"))
+    assert state is not None
+    assert state.state == HeatingCurveRecommendation.INSUFFICIENT_SAMPLES
+    assert state.attributes["options"] == [item.value for item in HeatingCurveRecommendation]
+    assert state.attributes["sample_count"] == 0
+    assert (
+        state.attributes["current_coefficient"]
+        == entry.runtime_data.climate.heating_curve.coefficient
+    )
+
+    translated = json.loads(TRANSLATIONS.read_text())["entity"]["sensor"][
+        "heating_curve_recommendation"
+    ]["state"]
+    assert set(translated) == {item.value for item in HeatingCurveRecommendation}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_seasonal_sensor_shows_how_much_data_it_still_needs(hass: HomeAssistant) -> None:
+    entry = await setup_entry(hass)
+
+    state = hass.states.get(entity_id_of(hass, entry, "seasonal-curve-coefficient"))
+
+    assert state is not None
+    assert state.state == "unknown"
+    assert state.attributes["hours"] == 0
+    assert state.attributes["minimum_hours"] == 48
+    assert state.attributes["minimum_days"] == 5
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_the_implied_coefficient_sensor_keeps_the_last_measurement(
+    hass: HomeAssistant,
+) -> None:
+    mock_restore_cache(
+        hass,
+        [
+            State(
+                "sensor.mock_title_implied_curve_coefficient",
+                "unknown",
+                {"last_value": 2.7, "last_measured_at": "2026-01-01T10:00:00+00:00"},
+            )
+        ],
+    )
+    entry = await setup_entry(hass)
+
+    state = hass.states.get(entity_id_of(hass, entry, "implied-curve-coefficient"))
+
+    assert state is not None
+    assert state.state == "unknown"
+    assert state.attributes["last_value"] == 2.7
+    assert state.attributes["last_measured_at"] == "2026-01-01T10:00:00+00:00"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_removing_the_entry_deletes_the_advisor_storage(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    for name in ("curve_advisor", "wind_sensitivity"):
+        hass_storage[f"{DOMAIN}.sat.{name}"] = {
+            "version": 1,
+            "key": f"{DOMAIN}.sat.{name}",
+            "data": {},
+        }
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="sat", data=DEFAULT_USER_DATA)
+    entry.add_to_hass(hass)
+    hass.states.async_set(INSIDE, "20.9")
+    hass.states.async_set(OUTSIDE, "5.0")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert f"{DOMAIN}.sat.curve_advisor" not in hass_storage
+    assert f"{DOMAIN}.sat.wind_sensitivity" not in hass_storage
+
+
+async def test_the_wind_of_samples_recorded_without_it_is_filled_in_from_statistics(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    now = await heat_steadily(climate, entry.runtime_data.coordinator)
+    climate._record_curve_advice_sample(now)
+    reading = WindReading(speed=18.0, entity_id=WIND)
+
+    async def hourly(_hass: HomeAssistant, _start: float) -> dict[float, WindReading]:
+        return {wind_hour(now): reading}
+
+    monkeypatch.setattr(climate._wind_history, "async_hourly", hourly)
+
+    await climate._async_backfill_curve_advisor_wind(datetime.now(tz=UTC))
+
+    assert climate.curve_advisor.first_timestamp_without_wind is None
+
+
+async def test_the_control_loop_feeds_the_advisor(hass: HomeAssistant) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    await heat_steadily(climate, entry.runtime_data.coordinator)
+
+    await climate.async_control_heating_loop()
+
+    assert climate.curve_advisor.advice.sample_count == 1
+
+
+async def test_the_control_loop_tracks_the_target_of_each_room(hass: HomeAssistant) -> None:
+    hass.states.async_set(
+        BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": 19.8}
+    )
+    entry = await setup_entry(hass, data={CONF_ROOMS: [BEDROOM]})
+    climate = entry.runtime_data.climate
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    area = climate.areas.get(BEDROOM)
+    assert area is not None
+
+    await climate.async_control_heating_loop()
+    first_changed_at = area.target_changed_at
+    await climate.async_control_heating_loop()
+
+    assert first_changed_at is not None
+    assert area.target_changed_at == first_changed_at
+    assert area.error_history.holds_target() is False
+
+    hass.states.async_set(
+        BEDROOM, HVACMode.HEAT, {"temperature": 22.0, "current_temperature": 19.8}
+    )
+    area.target_changed_at = 0.0
+    await climate.async_control_heating_loop()
+
+    assert area.target_changed_at is not None
+    assert area.target_changed_at > 0.0

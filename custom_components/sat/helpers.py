@@ -86,3 +86,23 @@ def clamp(value: float, low: float, high: float | None = None) -> float:
         return max(low, value)
 
     return max(low, min(value, high))
+
+
+def weighted_median(values: list[float], weights: list[float]) -> float | None:
+    """Return the weighted median of values, or None if no value carries a positive weight."""
+    order = sorted(
+        (index for index, weight in enumerate(weights) if weight > 0),
+        key=lambda index: values[index],
+    )
+    if not order:
+        return None
+
+    half_weight = sum(weights[index] for index in order) / 2
+    cumulative_weight = 0.0
+
+    for index in order:
+        cumulative_weight += weights[index]
+        if cumulative_weight >= half_weight:
+            return float(values[index])
+
+    return float(values[order[-1]])

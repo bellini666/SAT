@@ -52,6 +52,7 @@ from .const import (
     CONF_DYNAMIC_MINIMUM_SETPOINT,
     CONF_DYNAMIC_MINIMUM_SETPOINT_VERSION,
     CONF_FORCE_PULSE_WIDTH_MODULATION,
+    CONF_GAS_METER_ENTITY_ID,
     CONF_HEATING_CURVE_COEFFICIENT,
     CONF_HEATING_MODE,
     CONF_HEATING_SYSTEM,
@@ -92,6 +93,7 @@ from .const import (
     CONF_TARGET_TEMPERATURE_STEP,
     CONF_THERMAL_COMFORT,
     CONF_THERMOSTAT,
+    CONF_WIND_SENSOR_ENTITY_ID,
     CONF_WINDOW_MINIMUM_OPEN_TIME,
     CONF_WINDOW_SENSORS,
     DOMAIN,
@@ -135,7 +137,7 @@ _LOGGER = logging.getLogger(__name__)
 class SatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     """Config flow for SAT."""
 
-    VERSION = 14
+    VERSION = 15
     MINOR_VERSION = 0
 
     calibration: asyncio.Task[float | None] | None = None
@@ -1093,7 +1095,9 @@ class SatOptionsFlowHandler(OptionsFlowWithReload):
             ):
                 errors["base"] = "calibration_timeout"
             else:
-                return await self.update_options(_user_input)
+                return await self.update_options(
+                    {CONF_WIND_SENSOR_ENTITY_ID: None, CONF_GAS_METER_ENTITY_ID: None} | _user_input
+                )
 
         options = await self.get_options()
 
@@ -1243,6 +1247,21 @@ class SatOptionsFlowHandler(OptionsFlowWithReload):
                 CONF_CALIBRATION_PLATEAU_TIMEOUT, default=options[CONF_CALIBRATION_PLATEAU_TIMEOUT]
             )
         ] = selector.TimeSelector()
+
+        schema[
+            vol.Optional(
+                CONF_WIND_SENSOR_ENTITY_ID,
+                description={"suggested_value": options.get(CONF_WIND_SENSOR_ENTITY_ID)},
+            )
+        ] = selector.EntitySelector(
+            selector.EntitySelectorConfig(domain=[sensor.DOMAIN, weather.DOMAIN])
+        )
+        schema[
+            vol.Optional(
+                CONF_GAS_METER_ENTITY_ID,
+                description={"suggested_value": options.get(CONF_GAS_METER_ENTITY_ID)},
+            )
+        ] = selector.EntitySelector(selector.EntitySelectorConfig(domain=sensor.DOMAIN))
 
         schema[vol.Required("advanced")] = section(vol.Schema(advanced), {"collapsed": True})
 

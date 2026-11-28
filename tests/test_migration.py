@@ -12,9 +12,11 @@ from custom_components.sat.config_flow import SatFlowHandler
 from custom_components.sat.const import (
     CONF_AUTOMATIC_GAINS,
     CONF_DERIVATIVE,
+    CONF_GAS_METER_ENTITY_ID,
     CONF_INTEGRAL,
     CONF_NAME,
     CONF_PROPORTIONAL,
+    CONF_WIND_SENSOR_ENTITY_ID,
     DOMAIN,
 )
 from tests.const import DEFAULT_USER_DATA
@@ -171,6 +173,8 @@ async def test_v12_copies_the_pid_gains_to_options(hass: HomeAssistant) -> None:
         CONF_PROPORTIONAL: "40",
         CONF_INTEGRAL: "0.01",
         CONF_DERIVATIVE: "5000",
+        CONF_GAS_METER_ENTITY_ID: None,
+        CONF_WIND_SENSOR_ENTITY_ID: None,
     }
     assert entry.runtime_data.climate.pid.kp == 40.0
 
@@ -245,10 +249,34 @@ async def test_v13_adds_the_pressure_options(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
+    assert entry.version == SatFlowHandler.VERSION
     assert entry.options == {
         "minimum_boiler_pressure": 0.8,
         "maximum_boiler_pressure": 2.5,
         "maximum_pressure_drop_rate": 0.5,
         "pressure_max_value_age": "00:30:00",
+        CONF_GAS_METER_ENTITY_ID: None,
+        CONF_WIND_SENSOR_ENTITY_ID: None,
+    }
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_v14_adds_the_gas_meter_and_wind_sensor_options(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=14,
+        data={**DEFAULT_USER_DATA, "minimum_setpoint": 45},
+        options={CONF_PROPORTIONAL: "40"},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.version == SatFlowHandler.VERSION == 15
+    assert entry.options == {
+        CONF_PROPORTIONAL: "40",
+        CONF_GAS_METER_ENTITY_ID: None,
+        CONF_WIND_SENSOR_ENTITY_ID: None,
     }
     assert await hass.config_entries.async_unload(entry.entry_id)
