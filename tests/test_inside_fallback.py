@@ -7,7 +7,12 @@ from homeassistant.components.climate import HVACMode
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.sat.const import CONF_RADIATORS, CONF_THERMOSTAT, DOMAIN
+from custom_components.sat.const import (
+    CONF_RADIATORS,
+    CONF_SENSOR_MAX_VALUE_AGE,
+    CONF_THERMOSTAT,
+    DOMAIN,
+)
 from tests.const import DEFAULT_USER_DATA
 
 if TYPE_CHECKING:
@@ -21,14 +26,18 @@ TRV_A = "climate.trv_a"
 TRV_B = "climate.trv_b"
 
 
-async def setup_heating(hass: HomeAssistant, data: dict[str, object]) -> MockConfigEntry:
+async def setup_heating(
+    hass: HomeAssistant, data: dict[str, object], options: dict[str, object] | None = None
+) -> MockConfigEntry:
     hass.states.async_set(INSIDE, "19.5")
     hass.states.async_set(OUTSIDE, "5.0")
     hass.states.async_set(THERMOSTAT, "heat", {"current_temperature": 18.0})
     hass.states.async_set(TRV_A, "heat", {"current_temperature": 17.0})
     hass.states.async_set(TRV_B, "heat", {"current_temperature": 18.0})
 
-    entry = MockConfigEntry(domain=DOMAIN, data={**DEFAULT_USER_DATA, **data})
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={**DEFAULT_USER_DATA, **data}, options=options or {}
+    )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -163,3 +172,41 @@ async def test_unload_clears_the_missing_input_issues(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_turning_heating_off_clears_the_missing_input_issues(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await setup_heating(hass, {})
+    hass.states.async_set(OUTSIDE, "unavailable")
+    await tick(hass, freezer, entry, 1)
+    await tick(hass, freezer, entry, 601)
+    issue_id = f"missing_outside_temperature_{entry.entry_id}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+
+    await entry.runtime_data.climate.async_set_hvac_mode(HVACMode.OFF)
+    await tick(hass, freezer, entry, 1)
+
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_stale_inside_sensor_keeps_the_integral_while_a_backup_takes_over(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await setup_heating(
+        hass, {CONF_THERMOSTAT: THERMOSTAT}, {CONF_SENSOR_MAX_VALUE_AGE: "00:05:00"}
+    )
+    climate = entry.runtime_data.climate
+    climate.pid._integral = 1.0
+    hass.states.async_set(THERMOSTAT, "heat", {"current_temperature": 20.9})
+
+    await tick(hass, freezer, entry, 301)
+    hass.states.async_set(OUTSIDE, "5.0")
+    hass.states.async_set(THERMOSTAT, "heat", {"current_temperature": 20.9})
+    assert climate.pid.integral >= 1.0
+
+    await tick(hass, freezer, entry, 121)
+    assert climate.compute_extra_state_attributes()["inside_temperature_source"] == "thermostat"
+    assert climate.pid.integral >= 1.0
+    assert await hass.config_entries.async_unload(entry.entry_id)

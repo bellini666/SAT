@@ -131,7 +131,6 @@ ATTR_PRE_ACTIVITY_TEMPERATURE = "pre_activity_temperature"
 # before the boiler goes back to the room thermostat
 INPUTS_MISSING_GRACE_PERIOD = timedelta(minutes=10)
 
-# How long the inside sensor has to be missing before a backup temperature takes over
 INSIDE_FALLBACK_DELAY = timedelta(minutes=2)
 
 _LOGGER = logging.getLogger(__name__)
@@ -665,6 +664,22 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             "pulse_width_modulation_duty_cycle": self.pwm.duty_cycle,
         }
 
+    @property
+    def _inside_sensor_lost(self) -> bool:
+        """Return whether the inside sensor is stale and no backup temperature is coming."""
+        if self._inside_source is not None or not is_state_stale(
+            self.hass.states.get(self.inside_sensor_entity_id), self._sensor_max_value_age
+        ):
+            return False
+
+        if self.thermostat is None and not self._radiators:
+            return True
+
+        return (
+            self._inside_missing_since is not None
+            and dt_util.utcnow() - self._inside_missing_since >= INSIDE_FALLBACK_DELAY
+        )
+
     @callback
     def _async_update_missing_input_issues(self, *, inside: bool, outside: bool) -> None:
         """Raise a repair issue for each input the released boiler waits for, and clear the rest."""
@@ -730,11 +745,11 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
         self._inside_temperature = inside_temperature
 
-        current_temperature = inside_temperature
-        if current_temperature is not None and self._thermal_comfort:
-            current_temperature = SummerSimmer.index(current_temperature, self.current_humidity)
-
-        self._attr_native_current_temperature = current_temperature
+        self._attr_native_current_temperature = (
+            SummerSimmer.index(inside_temperature, self.current_humidity)
+            if inside_temperature is not None and self._thermal_comfort
+            else inside_temperature
+        )
 
         if source != self._inside_source:
             self._inside_source = source
@@ -1105,9 +1120,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             return
 
         # Reset the PID controller if the sensor data is too old
-        if self._inside_source is None and is_state_stale(
-            self.hass.states.get(self.inside_sensor_entity_id), self._sensor_max_value_age
-        ):
+        if self._inside_sensor_lost:
             self.pid.reset()
             self.areas.pids.reset()
 
@@ -1303,13 +1316,12 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 or self.control_paused
                 or not self._coordinator.online
             ):
+                self._async_update_missing_input_issues(inside=False, outside=False)
                 return
 
             # A sensor that stops reporting fires no state change,
             # so the stale reset has to happen here
-            if self._inside_source is None and is_state_stale(
-                self.hass.states.get(self.inside_sensor_entity_id), self._sensor_max_value_age
-            ):
+            if self._inside_sensor_lost:
                 self.pid.reset()
                 self.areas.pids.reset()
 
