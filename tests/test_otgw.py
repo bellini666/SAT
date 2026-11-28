@@ -163,9 +163,8 @@ async def test_control_setpoint_is_refreshed_while_inputs_are_missing(
     await climate.async_control_heating_loop()
 
     assert setpoint is not None
-    assert f"CS={min(setpoint, entry.runtime_data.coordinator.maximum_setpoint)}" in commands(
-        mqtt_mock
-    )
+    maximum_setpoint = entry.runtime_data.coordinator.maximum_setpoint
+    assert f"CS={min(setpoint, maximum_setpoint):.1f}" in commands(mqtt_mock)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -525,8 +524,8 @@ async def test_gateway_reboot_restores_the_overrides(
             "PM=3",
             "PM=15",
             "PM=48",
-            f"SH={coordinator.maximum_setpoint}",
-            "SW=50",
+            f"SH={coordinator.maximum_setpoint:.1f}",
+            "SW=50.0",
             f"MM={modulation}",
             "TC=21.0",
         } <= set(sent)
@@ -747,3 +746,18 @@ async def test_removing_the_entry_removes_the_gateway_data(
     await hass.async_block_till_done()
 
     assert STORAGE_KEY not in hass_storage
+
+
+async def test_control_commands_use_one_decimal(
+    hass: HomeAssistant, mqtt_mock: MqttMockHAClient
+) -> None:
+    entry = await setup_heating(hass, mqtt_mock)
+    coordinator = entry.runtime_data.coordinator
+
+    await coordinator.async_set_control_setpoint(56.602000000000004)
+    await coordinator.async_set_control_hot_water_setpoint(50)
+    await coordinator.async_set_control_max_setpoint(65)
+    await coordinator.async_set_control_thermostat_setpoint(20.5000001)
+
+    assert {"CS=56.6", "SW=50.0", "SH=65.0", "TC=20.5"} <= set(commands(mqtt_mock))
+    assert await hass.config_entries.async_unload(entry.entry_id)

@@ -310,21 +310,21 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
 
     @override
     async def async_set_control_setpoint(self, value: float) -> None:
-        await self._publish_command(f"CS={value}")
+        await self._publish_command(f"CS={value:.1f}")
         await self._publish_command("PM=25")
 
         await super().async_set_control_setpoint(value)
 
     @override
     async def async_set_control_hot_water_setpoint(self, value: float) -> None:
-        if await self._publish_command(f"SW={value}"):
+        if await self._publish_command(f"SW={value:.1f}"):
             self._hot_water_setpoint = value
 
         await super().async_set_control_hot_water_setpoint(value)
 
     @override
     async def async_set_control_thermostat_setpoint(self, value: float) -> None:
-        await self._publish_command(f"TC={value}")
+        await self._publish_command(f"TC={value:.1f}")
 
         await super().async_set_control_thermostat_setpoint(value)
 
@@ -356,7 +356,7 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
 
     @override
     async def async_set_control_max_setpoint(self, value: float) -> None:
-        await self._publish_command(f"SH={value}")
+        await self._publish_command(f"SH={value:.1f}")
 
         await super().async_set_control_max_setpoint(value)
 
