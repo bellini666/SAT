@@ -319,6 +319,18 @@ async def test_unblocking_a_room_restores_its_error(hass: HomeAssistant) -> None
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_room_without_a_reading_gives_the_pid_no_measurement(hass: HomeAssistant) -> None:
+    hass.states.async_set(ROOM, HVACMode.HEAT, {"hvac_action": "heating", "temperature": 23.0})
+    entry = await setup_rooms(hass)
+    climate = entry.runtime_data.climate
+
+    error = climate.areas.errors[0]
+
+    assert error.value == 0.0
+    assert error.current is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_missing_temperature_attributes_do_not_break_the_loop(hass: HomeAssistant) -> None:
     hass.states.async_set("climate.radiator", HVACMode.HEAT, {"current_temperature": 19.0})
     entry = await setup_rooms(

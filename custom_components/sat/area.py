@@ -88,16 +88,18 @@ class Area:
             ]:
                 return float_value(sensor_state.state)
 
-        return float_value(state.attributes.get("current_temperature") or self.target_temperature)
+        return float_value(state.attributes.get("current_temperature"))
 
     @property
     def error(self) -> Error | None:
         """Calculate the temperature error."""
         target_temperature = self.target_temperature
-        current_temperature = self.current_temperature
-
-        if target_temperature is None or current_temperature is None:
+        if target_temperature is None or self.state is None:
             return None
+
+        current_temperature = self.current_temperature
+        if current_temperature is None:
+            return Error(self._entity_id, 0.0, None)
 
         return Error(
             self._entity_id, round(target_temperature - current_temperature, 2), current_temperature

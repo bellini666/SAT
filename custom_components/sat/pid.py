@@ -91,9 +91,8 @@ class PID:
         self._last_updated: float = now
         self._last_interval_updated: float = now
 
-        self._samples: deque[tuple[float, float]] = deque()
-        self._sample_entity_id: str | None = None
-        self._sensor_step: float | None = None
+        self._samples: dict[str, deque[tuple[float, float]]] = {}
+        self._sensor_steps: dict[str, float] = {}
 
         self._last_error: float = 0.0
         self._previous_error: float = 0.0
@@ -203,55 +202,58 @@ class PID:
         :param alpha1: First low-pass filter parameter (0..1).
         :param alpha2: Second low-pass filter parameter (0..1).
         """
-        if error.current is None:
-            return
-
         now = monotonic()
-        if self._sample_entity_id != error.entity_id:
-            self._samples.clear()
-            self._sensor_step = None
-            self._raw_derivative = 0.0
-            self._sample_entity_id = error.entity_id
 
-        if self._samples:
-            if now - self._samples[-1][0] < (self._sample_time_limit or 1):
-                return
+        if error.current is not None:
+            entity_samples = self._samples.setdefault(error.entity_id, deque())
 
-            if step := round(abs(error.current - self._samples[-1][1]), 3):
-                self._sensor_step = (
-                    step if self._sensor_step is None else min(self._sensor_step, step)
-                )
+            if entity_samples:
+                if now - entity_samples[-1][0] < (self._sample_time_limit or 1):
+                    return
 
-        self._samples.append((now, error.current))
-        while now - self._samples[0][0] > DERIVATIVE_WINDOW_MAXIMUM_SECONDS:
-            self._samples.popleft()
+                if step := round(abs(error.current - entity_samples[-1][1]), 3):
+                    self._sensor_steps[error.entity_id] = min(
+                        step, self._sensor_steps.get(error.entity_id, step)
+                    )
 
-        # Inside the deadband the target is zero, so the filters decay the derivative
-        # toward zero without a step
+            entity_samples.append((now, error.current))
+
+        for entity_id, other_samples in list(self._samples.items()):
+            while other_samples and now - other_samples[0][0] > DERIVATIVE_WINDOW_MAXIMUM_SECONDS:
+                other_samples.popleft()
+
+            if not other_samples:
+                del self._samples[entity_id]
+                self._sensor_steps.pop(entity_id, None)
+
+        # Inside the deadband, or without enough history for this entity, the target is zero,
+        # so the filters decay the derivative toward zero without a step
         target = 0.0
         if self.derivative_enabled:
             window = clamp(
-                (self._sensor_step or DERIVATIVE_DEFAULT_SENSOR_STEP)
+                self._sensor_steps.get(error.entity_id, DERIVATIVE_DEFAULT_SENSOR_STEP)
                 * DERIVATIVE_WINDOW_SECONDS_PER_DEGREE,
                 DERIVATIVE_WINDOW_MINIMUM_SECONDS,
                 DERIVATIVE_WINDOW_MAXIMUM_SECONDS,
             )
-            samples = [sample for sample in self._samples if now - sample[0] <= window]
+            samples = [
+                sample
+                for sample in self._samples.get(error.entity_id, ())
+                if now - sample[0] <= window
+            ]
             if (
-                len(samples) < DERIVATIVE_MINIMUM_SAMPLES
-                or now - samples[0][0] < DERIVATIVE_MINIMUM_SPAN_RATIO * window
+                len(samples) >= DERIVATIVE_MINIMUM_SAMPLES
+                and now - samples[0][0] >= DERIVATIVE_MINIMUM_SPAN_RATIO * window
             ):
-                return
+                mean_time = sum(time for time, _ in samples) / len(samples)
+                mean_temperature = sum(temperature for _, temperature in samples) / len(samples)
+                variance = sum((time - mean_time) ** 2 for time, _ in samples)
+                covariance = sum(
+                    (time - mean_time) * (temperature - mean_temperature)
+                    for time, temperature in samples
+                )
 
-            mean_time = sum(time for time, _ in samples) / len(samples)
-            mean_temperature = sum(temperature for _, temperature in samples) / len(samples)
-            variance = sum((time - mean_time) ** 2 for time, _ in samples)
-            covariance = sum(
-                (time - mean_time) * (temperature - mean_temperature)
-                for time, temperature in samples
-            )
-
-            target = clamp(-covariance / variance, -DERIVATIVE_CAP, DERIVATIVE_CAP)
+                target = clamp(-covariance / variance, -DERIVATIVE_CAP, DERIVATIVE_CAP)
 
         filtered_derivative = alpha1 * target + (1 - alpha1) * self._raw_derivative
         self._raw_derivative = alpha2 * filtered_derivative + (1 - alpha2) * self._raw_derivative
