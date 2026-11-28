@@ -3,16 +3,16 @@
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from custom_components.sat.const import DOMAIN
 from custom_components.sat.efficiency import (
     COMPARISON_MINIMUM_DAYS,
     MINIMUM_DAYS,
     WINDOW_DAYS,
     EfficiencyMonitor,
     build_report,
-    merge_temperatures,
-    pair_days,
 )
 
 if TYPE_CHECKING:
@@ -44,6 +44,10 @@ def temperature_rows(first: date, temperatures: list[float]) -> list[StatisticsR
     ]
 
 
+def temperatures_by_day(first: date, temperatures: list[float]) -> dict[date, float]:
+    return {first + timedelta(days=index): value for index, value in enumerate(temperatures)}
+
+
 def test_heat_demand_is_the_gas_above_the_baseload_per_degree_day() -> None:
     first = TODAY - timedelta(days=60)
     usage = [1.0] * 30 + [11.0] * 30
@@ -52,7 +56,7 @@ def test_heat_demand_is_the_gas_above_the_baseload_per_degree_day() -> None:
     report = build_report(
         gas_rows(first, usage),
         "m³",
-        merge_temperatures([temperature_rows(first, temperatures)]),
+        temperatures_by_day(first, temperatures),
         TODAY,
     )
 
@@ -71,7 +75,7 @@ def test_a_period_needs_enough_days_and_degree_days() -> None:
     report = build_report(
         gas_rows(first, [5.0] * (MINIMUM_DAYS - 1)),
         None,
-        merge_temperatures([temperature_rows(first, [5.0] * (MINIMUM_DAYS - 1))]),
+        temperatures_by_day(first, [5.0] * (MINIMUM_DAYS - 1)),
         TODAY,
     )
 
@@ -79,21 +83,17 @@ def test_a_period_needs_enough_days_and_degree_days() -> None:
 
 
 def test_days_without_a_temperature_or_with_a_meter_reset_are_dropped() -> None:
-    first = TODAY - timedelta(days=3)
-    gas = gas_rows(first, [4.0, -50.0, 4.0])
-    temperatures = merge_temperatures([temperature_rows(first, [5.0, 5.0])])
+    days = MINIMUM_DAYS + 2
+    first = TODAY - timedelta(days=days)
+    usage = [4.0] * days
+    usage[1] = -50.0
+    temperatures = temperatures_by_day(first, [5.0] * days)
+    del temperatures[first + timedelta(days=2)]
 
-    assert [day.date for day in pair_days(gas, temperatures)] == [first]
+    report = build_report(gas_rows(first, usage), None, temperatures, TODAY)
 
-
-def test_earlier_temperature_sources_take_precedence() -> None:
-    first = TODAY - timedelta(days=1)
-
-    merged = merge_temperatures(
-        [temperature_rows(first, [5.0]), temperature_rows(first, [9.0, 7.0])]
-    )
-
-    assert merged == {first: 5.0, TODAY: 7.0}
+    assert report.current is not None
+    assert report.current.days == MINIMUM_DAYS
 
 
 def test_change_compares_with_the_same_period_a_year_earlier() -> None:
@@ -105,7 +105,7 @@ def test_change_compares_with_the_same_period_a_year_earlier() -> None:
     report = build_report(
         gas_rows(first, usage),
         None,
-        merge_temperatures([temperature_rows(first, temperatures)]),
+        temperatures_by_day(first, temperatures),
         TODAY,
     )
 
@@ -125,14 +125,12 @@ async def test_the_monitor_without_a_gas_meter_keeps_an_empty_report(hass: HomeA
     assert monitor.report.unit is None
 
 
-async def test_the_monitor_reads_the_statistics_of_the_gas_meter(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first = dt_util.now().date() - timedelta(days=61)
-    statistics = {
-        METER: gas_rows(first, [1.0] * 30 + [11.0] * 30),
-        "sensor.outside": temperature_rows(first, [18.0] * 30 + [8.0] * 30),
-    }
+async def refreshed(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    statistics: dict[str, list[StatisticsRow]],
+    outside_entity_ids: list[str],
+) -> EfficiencyMonitor:
     metadata = {METER: (1, {"unit_of_measurement": "m³"})}
 
     class Instance:
@@ -143,11 +141,42 @@ async def test_the_monitor_reads_the_statistics_of_the_gas_meter(
 
     monkeypatch.setattr("custom_components.sat.efficiency.get_instance", lambda _hass: Instance())
     hass.config.components.add("recorder")
-    monitor = EfficiencyMonitor("entry", METER, ["sensor.outside", "weather.home"])
+    monitor = EfficiencyMonitor("entry", METER, outside_entity_ids)
     monitor.hass = hass
 
     await monitor.async_refresh()
 
+    return monitor
+
+
+async def test_the_monitor_reads_the_statistics_of_the_gas_meter(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = dt_util.now().date() - timedelta(days=61)
+    statistics = {
+        METER: gas_rows(first, [1.0] * 30 + [11.0] * 30),
+        "sensor.outside": temperature_rows(first, [18.0] * 30 + [8.0] * 30),
+    }
+
+    monitor = await refreshed(hass, monkeypatch, statistics, ["sensor.outside", "weather.home"])
+
     assert monitor.report.unit == "m³"
     assert monitor.report.current is not None
     assert monitor.report.current.gas_per_degree_day == 1.0
+
+
+async def test_earlier_temperature_sources_take_precedence_and_later_ones_fill_the_gaps(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = dt_util.now().date() - timedelta(days=61)
+    mirror = er.async_get(hass).async_get_or_create("sensor", DOMAIN, "entry-outside-temperature")
+    statistics = {
+        METER: gas_rows(first, [1.0] * 30 + [11.0] * 30),
+        "sensor.outside": temperature_rows(first, [18.0] * 30),
+        mirror.entity_id: temperature_rows(first, [8.0] * 60),
+    }
+
+    monitor = await refreshed(hass, monkeypatch, statistics, ["sensor.outside"])
+
+    assert monitor.report.current is not None
+    assert monitor.report.current.degree_days == 300.0

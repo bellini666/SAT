@@ -25,7 +25,7 @@ from .const import DOMAIN
 from .helpers import float_value, is_state_stale
 
 if TYPE_CHECKING:
-    from homeassistant.core import HomeAssistant, State
+    from homeassistant.core import HomeAssistant
 
 WIND_SMOOTHING_WINDOW_SECONDS = 3600.0
 WIND_HISTORY_INTERVAL_SECONDS = 3600.0
@@ -77,13 +77,6 @@ class WindMonitor:
 
     def observe(self, hass: HomeAssistant, now: float) -> None:
         """Record the current wind speed of the first usable source."""
-        if (reading := self._read(hass)) is not None:
-            self._observations.append((now, reading))
-
-        while self._observations and self._observations[0][0] < now - WIND_SMOOTHING_WINDOW_SECONDS:
-            self._observations.popleft()
-
-    def _read(self, hass: HomeAssistant) -> WindReading | None:
         for entity_id in self.entity_ids:
             state = hass.states.get(entity_id)
             if (
@@ -93,26 +86,28 @@ class WindMonitor:
             ):
                 continue
 
-            if (speed := self._speed(state)) is not None:
-                return WindReading(speed=speed, entity_id=entity_id)
+            if state.domain == weather.DOMAIN:
+                value = state.attributes.get(weather.ATTR_WEATHER_WIND_SPEED)
+                unit = state.attributes.get(weather.ATTR_WEATHER_WIND_SPEED_UNIT)
+            else:
+                value, unit = state.state, state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
 
-        return None
+            if unit not in WIND_SPEED_UNITS or (speed := float_value(value)) is None:
+                continue
 
-    @staticmethod
-    def _speed(state: State) -> float | None:
-        if state.domain == weather.DOMAIN:
-            value = state.attributes.get(weather.ATTR_WEATHER_WIND_SPEED)
-            unit = state.attributes.get(weather.ATTR_WEATHER_WIND_SPEED_UNIT)
-        else:
-            value, unit = state.state, state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+            self._observations.append(
+                (
+                    now,
+                    WindReading(
+                        speed=SpeedConverter.convert(speed, unit, UnitOfSpeed.KILOMETERS_PER_HOUR),
+                        entity_id=entity_id,
+                    ),
+                )
+            )
+            break
 
-        if unit not in WIND_SPEED_UNITS:
-            return None
-
-        if (speed := float_value(value)) is None:
-            return None
-
-        return SpeedConverter.convert(speed, unit, UnitOfSpeed.KILOMETERS_PER_HOUR)
+        while self._observations and self._observations[0][0] < now - WIND_SMOOTHING_WINDOW_SECONDS:
+            self._observations.popleft()
 
 
 def wind_hour(timestamp: float) -> float:

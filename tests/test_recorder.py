@@ -6,6 +6,7 @@ import pytest
 from homeassistant.components.climate import HVACMode
 from homeassistant.components.recorder import get_instance, history
 from homeassistant.core import State
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.components.recorder.common import (
@@ -64,4 +65,34 @@ async def test_volatile_climate_attributes_are_not_recorded(hass: HomeAssistant)
     ):
         assert key in climate.extra_state_attributes
         assert key not in attributes
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_volatile_pressure_health_attributes_are_not_recorded(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, data=DEFAULT_USER_DATA)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    start = dt_util.utcnow()
+    coordinator = entry.runtime_data.coordinator
+    await coordinator.async_set_boiler_temperature(40)
+    await coordinator.async_set_boiler_pressure(1.7)
+    coordinator.async_update_listeners()
+    await async_wait_recording_done(hass)
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}-pressure-health"
+    )
+    assert entity_id is not None
+    states = await get_instance(hass).async_add_executor_job(
+        history.get_significant_states, hass, start, None, [entity_id]
+    )
+    state = states[entity_id][-1]
+    assert isinstance(state, State)
+    live = hass.states.get(entity_id)
+    assert live is not None
+    for key in ("last_seen_pressure_timestamp", "smoothed_pressure", "pressure"):
+        assert key in live.attributes
+        assert key not in state.attributes
     assert await hass.config_entries.async_unload(entry.entry_id)

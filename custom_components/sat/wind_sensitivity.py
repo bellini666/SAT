@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import combinations
 from statistics import median
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 
 from homeassistant.helpers.storage import Store
 
@@ -30,7 +30,18 @@ WIND_SENSITIVITY_MAXIMUM = 0.02
 MINIMUM_DAYS_FOR_SPREAD = 3
 
 
-def wind_sensitivity_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+class WindDayData(TypedDict):
+    date: str
+    wind_speed: float
+    coefficient: float
+    sample_count: int
+
+
+class WindSensitivityData(TypedDict):
+    days: list[WindDayData]
+
+
+def wind_sensitivity_store(hass: HomeAssistant, entry_id: str) -> Store[WindSensitivityData]:
     return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.wind_sensitivity")
 
 
@@ -98,7 +109,7 @@ class WindSensitivityMonitor:
     """Keep the advisor days with wind for months and fit the wind sensitivity on them."""
 
     def __init__(self) -> None:
-        self._store: Store[dict[str, Any]] | None = None
+        self._store: Store[WindSensitivityData] | None = None
         self._days: dict[str, WindDay] = {}
         self._sensitivity: WindSensitivity | None = None
 
@@ -151,5 +162,15 @@ class WindSensitivityMonitor:
         if self._store is not None:
             self._store.async_delay_save(self._data_to_save)
 
-    def _data_to_save(self) -> dict[str, Any]:
-        return {"days": [asdict(day) for day in self.days]}
+    def _data_to_save(self) -> WindSensitivityData:
+        return {
+            "days": [
+                {
+                    "date": day.date,
+                    "wind_speed": day.wind_speed,
+                    "coefficient": day.coefficient,
+                    "sample_count": day.sample_count,
+                }
+                for day in self.days
+            ]
+        }

@@ -6,7 +6,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass, replace
 from statistics import median
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -50,7 +50,21 @@ STORAGE_VERSION = 1
 STORAGE_SAVE_INTERVAL_SECONDS = 900.0
 
 
-def curve_advisor_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+class HeatingCurveAdviceSampleData(TypedDict):
+    shape: float
+    timestamp: float
+    correction: float
+    wind_speed: NotRequired[float]
+    wind_entity_id: NotRequired[str]
+
+
+class HeatingCurveAdvisorData(TypedDict):
+    coefficient: float
+    coefficient_changed_at: float | None
+    samples: list[HeatingCurveAdviceSampleData]
+
+
+def curve_advisor_store(hass: HomeAssistant, entry_id: str) -> Store[HeatingCurveAdvisorData]:
     return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.curve_advisor")
 
 
@@ -141,8 +155,7 @@ class HeatingCurveAdvisor:
 
     def __init__(self, coefficient: float) -> None:
         self._coefficient = coefficient
-        self._store: Store[dict[str, Any]] | None = None
-        self._saved_at: float | None = None
+        self._store: Store[HeatingCurveAdvisorData] | None = None
         self._coefficient_changed_at: float | None = None
         self._advice: HeatingCurveAdvice | None = None
         self._samples: deque[HeatingCurveAdviceSample] = deque()
@@ -160,7 +173,19 @@ class HeatingCurveAdvisor:
             return
 
         self._coefficient_changed_at = data.get("coefficient_changed_at")
-        self._samples = deque(self._sample_from_data(sample) for sample in data.get("samples", []))
+        self._samples = deque(
+            HeatingCurveAdviceSample(
+                shape=sample["shape"],
+                timestamp=sample["timestamp"],
+                correction=sample["correction"],
+                wind=(
+                    WindReading(speed=sample["wind_speed"], entity_id=sample["wind_entity_id"])
+                    if sample.get("wind_speed") is not None
+                    else None
+                ),
+            )
+            for sample in data.get("samples", [])
+        )
         self._prune(now)
 
         _LOGGER.debug("Restored %d heating curve advisor samples.", len(self._samples))
@@ -180,7 +205,8 @@ class HeatingCurveAdvisor:
         self._samples.append(sample)
         self._prune(sample.timestamp)
         self._advice = None
-        self._schedule_save(sample.timestamp)
+        if self._store is not None:
+            self._store.async_delay_save(self._data_to_save, STORAGE_SAVE_INTERVAL_SECONDS)
 
     def _settling(self, now: float) -> bool:
         return (
@@ -235,50 +261,29 @@ class HeatingCurveAdvisor:
         while self._samples and self._samples[0].timestamp < now - RECOMMENDATION_WINDOW_SECONDS:
             self._samples.popleft()
 
-    def _schedule_save(self, now: float) -> None:
-        if self._store is None:
-            return
+    async def async_will_remove_from_hass(self) -> None:
+        """Write the samples recorded since the last save."""
+        if self._store is not None:
+            await self._store.async_save(self._data_to_save())
 
-        if self._saved_at is not None and now - self._saved_at < STORAGE_SAVE_INTERVAL_SECONDS:
-            return
-
-        self._saved_at = now
-        self._store.async_delay_save(self._data_to_save)
-
-    def _data_to_save(self) -> dict[str, Any]:
+    def _data_to_save(self) -> HeatingCurveAdvisorData:
         return {
             "coefficient": self._coefficient,
             "coefficient_changed_at": self._coefficient_changed_at,
-            "samples": [self._sample_to_data(sample) for sample in self._samples],
+            "samples": [
+                {
+                    "shape": sample.shape,
+                    "timestamp": sample.timestamp,
+                    "correction": sample.correction,
+                    **(
+                        {"wind_speed": sample.wind.speed, "wind_entity_id": sample.wind.entity_id}
+                        if sample.wind is not None
+                        else {}
+                    ),
+                }
+                for sample in self._samples
+            ],
         }
-
-    @staticmethod
-    def _sample_to_data(sample: HeatingCurveAdviceSample) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "shape": sample.shape,
-            "timestamp": sample.timestamp,
-            "correction": sample.correction,
-        }
-
-        if sample.wind is not None:
-            data.update({"wind_speed": sample.wind.speed, "wind_entity_id": sample.wind.entity_id})
-
-        return data
-
-    @staticmethod
-    def _sample_from_data(data: dict[str, Any]) -> HeatingCurveAdviceSample:
-        wind = (
-            WindReading(speed=data["wind_speed"], entity_id=data["wind_entity_id"])
-            if data.get("wind_speed") is not None
-            else None
-        )
-
-        return HeatingCurveAdviceSample(
-            shape=data["shape"],
-            timestamp=data["timestamp"],
-            correction=data["correction"],
-            wind=wind,
-        )
 
     @property
     def advice(self) -> HeatingCurveAdvice:
@@ -295,20 +300,28 @@ class HeatingCurveAdvisor:
             if estimate.sample_count >= RECOMMENDATION_MINIMUM_DAILY_SAMPLES
         }
         qualifying_sample_count = sum(estimate.sample_count for estimate in estimates.values())
+        coefficient_delta = (
+            float(median(estimate.coefficient_delta for estimate in estimates.values()))
+            if estimates
+            else None
+        )
+        estimated_coefficient = (
+            None if coefficient_delta is None else self._coefficient_for(coefficient_delta)
+        )
 
         if (
-            len(estimates) < RECOMMENDATION_MINIMUM_DAYS
+            coefficient_delta is None
+            or estimated_coefficient is None
+            or len(estimates) < RECOMMENDATION_MINIMUM_DAYS
             or qualifying_sample_count < RECOMMENDATION_MINIMUM_SAMPLES
         ):
             return self._advice_for(
                 samples,
                 estimates,
+                estimated_coefficient,
                 recommendation=HeatingCurveRecommendation.INSUFFICIENT_SAMPLES,
             )
 
-        coefficient_delta = float(
-            median(estimate.coefficient_delta for estimate in estimates.values())
-        )
         recommendation = self._recommendation_for(coefficient_delta)
         agreeing_days = sum(
             1
@@ -318,11 +331,11 @@ class HeatingCurveAdvisor:
         reliable = (
             float(median(sample.shape for sample in samples)) >= RECOMMENDATION_RELIABLE_SHAPE
         )
-        estimated_coefficient = self._coefficient_for(coefficient_delta)
 
         return self._advice_for(
             samples,
             estimates,
+            estimated_coefficient,
             recommendation=recommendation,
             confidence=self._confidence_for(
                 len(estimates), agreeing_days / len(estimates), reliable=reliable
@@ -334,19 +347,12 @@ class HeatingCurveAdvisor:
         self,
         samples: list[HeatingCurveAdviceSample],
         estimates: Mapping[str, HeatingCurveDailyEstimate],
+        estimated_coefficient: float | None,
         *,
         recommendation: HeatingCurveRecommendation,
         confidence: HeatingCurveConfidence | None = None,
         suggested_coefficient: float | None = None,
     ) -> HeatingCurveAdvice:
-        estimated_coefficient = (
-            self._coefficient_for(
-                float(median(estimate.coefficient_delta for estimate in estimates.values()))
-            )
-            if estimates
-            else None
-        )
-
         return HeatingCurveAdvice(
             recommendation=recommendation,
             confidence=confidence,

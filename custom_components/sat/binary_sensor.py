@@ -413,6 +413,9 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
     _attr_translation_key = "pressure_health"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _unrecorded_attributes = frozenset(
+        {"last_seen_pressure_timestamp", "smoothed_pressure", "pressure"}
+    )
 
     def __init__(self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry) -> None:
         super().__init__(coordinator, config_entry)
