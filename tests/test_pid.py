@@ -48,19 +48,19 @@ def test_derivative_decays_inside_the_deadband(freezer: FrozenDateTimeFactory) -
     assert abs(pid.derivative) < 0.05 * abs(entry_derivative)
 
 
-def test_integral_stops_on_the_sample_that_leaves_the_deadband(
-    freezer: FrozenDateTimeFactory,
-) -> None:
+def test_integral_is_held_outside_the_deadband(freezer: FrozenDateTimeFactory) -> None:
     pid = create_pid(ki=0.001)
 
     for error in (0.3, 0.05, 0.08):
         step(pid, freezer, error)
 
-    assert pid.integral == 0.002
+    held = pid.integral
+    assert held == 0.002
 
     step(pid, freezer, 0.5)
+    step(pid, freezer, 0.6)
 
-    assert pid.integral == 0.0
+    assert pid.integral == held
 
 
 def test_derivative_decays_on_a_steady_error_inside_the_deadband(

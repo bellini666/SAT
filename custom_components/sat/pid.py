@@ -166,9 +166,8 @@ class PID:
         if abs(self.last_error) > self._deadband >= abs(error.value):
             self._last_interval_updated = monotonic()
 
-        # Ensure the integral term is enabled
+        # Hold the integral outside the deadband so a short excursion keeps the learned bias
         if abs(error.value) > self._deadband:
-            self._integral = 0.0
             return
 
         # Check the time limit for updating the integral term
