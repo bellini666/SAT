@@ -194,6 +194,14 @@ class BoilerStatus(StrEnum):
     INSUFFICIENT_DATA = "insufficient_data"
 
 
+class InsideSource(StrEnum):
+    """Where the inside temperature comes from."""
+
+    SENSOR = "sensor"
+    THERMOSTAT = "thermostat"
+    RADIATORS = "radiators"
+
+
 class PWMStatus(StrEnum):
     """The current state of Pulse Width Modulation."""
 

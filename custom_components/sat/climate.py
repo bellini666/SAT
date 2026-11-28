@@ -7,6 +7,7 @@ import contextlib
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+from statistics import mean
 from typing import TYPE_CHECKING, Any, override
 
 from homeassistant.components import sensor, weather
@@ -46,6 +47,7 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import EntityPlatformState
 from homeassistant.helpers.event import (
     async_call_later,
@@ -92,6 +94,7 @@ from .const import (
     OPTIONS_DEFAULTS,
     PWM_HYSTERESIS,
     BoilerStatus,
+    InsideSource,
     PWMStatus,
 )
 from .coordinator import DeviceState, SatDataUpdateCoordinator
@@ -127,6 +130,9 @@ ATTR_PRE_ACTIVITY_TEMPERATURE = "pre_activity_temperature"
 # How long the last control setpoint is refreshed while inputs are missing,
 # before the boiler goes back to the room thermostat
 INPUTS_MISSING_GRACE_PERIOD = timedelta(minutes=10)
+
+# How long the inside sensor has to be missing before a backup temperature takes over
+INSIDE_FALLBACK_DELAY = timedelta(minutes=2)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -249,6 +255,9 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self._last_control_at = dt_util.utcnow()
         self._inputs_missing_since: datetime | None = None
         self._inputs_missing_released = False
+        self._inside_missing_since: datetime | None = None
+        self._inside_source: InsideSource | None = None
+        self._inside_temperature: float | None = None
         self._valves_open = True
         self.control_paused = False
         self.calibration: asyncio.Task[None] | None = None
@@ -411,6 +420,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         if self._sensor_stale_unsub is not None:
             self._sensor_stale_unsub()
             self._sensor_stale_unsub = None
+
+        self._async_update_missing_input_issues(inside=False, outside=False)
 
         if self._window_sensor_handle is not None:
             self._window_sensor_handle.cancel()
@@ -608,7 +619,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         )
 
     def compute_extra_state_attributes(self) -> dict[str, Any]:
-        inside_temperature = self._get_entity_state_float(self.inside_sensor_entity_id)
+        inside_temperature = self._inside_temperature
 
         return {
             "error": self.max_error.value,
@@ -633,6 +644,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             "current_kd": self.pid.kd,
             "rooms": self._rooms,
             "setpoint": self._setpoint,
+            "inside_temperature_source": self._inside_source,
             "current_humidity": self.current_humidity,
             "summer_simmer_index": SummerSimmer.index(inside_temperature, self.current_humidity),
             "summer_simmer_perception": SummerSimmer.perception(
@@ -654,6 +666,26 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         }
 
     @callback
+    def _async_update_missing_input_issues(self, *, inside: bool, outside: bool) -> None:
+        """Raise a repair issue for each input the released boiler waits for, and clear the rest."""
+        for name, missing in (("inside", inside), ("outside", outside)):
+            issue_id = f"missing_{name}_temperature_{self._config_entry.entry_id}"
+            if not missing:
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+                continue
+
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                config_entry_id=self._config_entry.entry_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key=f"missing_{name}_temperature",
+                translation_placeholders={"title": self._config_entry.title},
+            )
+
+    @callback
     def _async_update_sensor_values(self) -> None:
         """Read the inside temperature and humidity from their sensors.
 
@@ -666,11 +698,48 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 self.humidity_sensor_entity_id
             )
 
-        current_temperature = self._get_entity_state_float(self.inside_sensor_entity_id)
+        inside_temperature = self._get_entity_state_float(self.inside_sensor_entity_id)
+        source = InsideSource.SENSOR if inside_temperature is not None else None
+
+        if inside_temperature is not None:
+            self._inside_missing_since = None
+        else:
+            now = dt_util.utcnow()
+            if self._inside_missing_since is None:
+                self._inside_missing_since = now
+
+            if now - self._inside_missing_since >= INSIDE_FALLBACK_DELAY:
+                if (
+                    self.thermostat is not None
+                    and (
+                        inside_temperature := self._get_entity_state_float(
+                            self.thermostat, "current_temperature"
+                        )
+                    )
+                    is not None
+                ):
+                    source = InsideSource.THERMOSTAT
+                elif readings := [
+                    reading
+                    for entity_id in self._radiators
+                    if (reading := self._get_entity_state_float(entity_id, "current_temperature"))
+                    is not None
+                ]:
+                    inside_temperature = round(mean(readings), 2)
+                    source = InsideSource.RADIATORS
+
+        self._inside_temperature = inside_temperature
+
+        current_temperature = inside_temperature
         if current_temperature is not None and self._thermal_comfort:
             current_temperature = SummerSimmer.index(current_temperature, self.current_humidity)
 
         self._attr_native_current_temperature = current_temperature
+
+        if source != self._inside_source:
+            self._inside_source = source
+            if source is not None:
+                self.pid.reset_derivative(self.max_error)
 
     @property
     def error(self) -> float:
@@ -1036,7 +1105,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             return
 
         # Reset the PID controller if the sensor data is too old
-        if is_state_stale(
+        if self._inside_source is None and is_state_stale(
             self.hass.states.get(self.inside_sensor_entity_id), self._sensor_max_value_age
         ):
             self.pid.reset()
@@ -1238,7 +1307,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
             # A sensor that stops reporting fires no state change,
             # so the stale reset has to happen here
-            if is_state_stale(
+            if self._inside_source is None and is_state_stale(
                 self.hass.states.get(self.inside_sensor_entity_id), self._sensor_max_value_age
             ):
                 self.pid.reset()
@@ -1275,6 +1344,12 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                     await self._coordinator.async_release_control()
                     self.async_write_ha_state()
 
+                self._async_update_missing_input_issues(
+                    inside=self._inputs_missing_released
+                    and self.native_current_temperature is None,
+                    outside=self._inputs_missing_released and outside_temperature is None,
+                )
+
                 return
 
             # The PID timers kept aging while the boiler was handed back,
@@ -1286,6 +1361,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
             self._inputs_missing_since = None
             self._inputs_missing_released = False
+            self._async_update_missing_input_issues(inside=False, outside=False)
 
             # An outside source that goes stale fires no state change
             self.areas.heating_curves.update(outside_temperature)
@@ -1552,8 +1628,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         # Control the heating based on the new temperature setpoint
         self.schedule_control_heating_loop(force=True)
 
-    def _get_entity_state_float(self, entity_id: str) -> float | None:
-        """Return state if available and valid."""
+    def _get_entity_state_float(self, entity_id: str, attribute: str | None = None) -> float | None:
+        """Return the state, or the attribute when given, if available and valid."""
         if (entity := self.hass.states.get(entity_id)) is None:
             return None
 
@@ -1572,4 +1648,6 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         if entity.state in [STATE_UNKNOWN, STATE_UNAVAILABLE]:
             return None
 
-        return float_value(entity.state)
+        return float_value(
+            entity.attributes.get(attribute) if attribute is not None else entity.state
+        )

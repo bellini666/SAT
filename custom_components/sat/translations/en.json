@@ -654,6 +654,14 @@
     "setup_failed": {
       "title": "SAT {title} is not controlling the boiler",
       "description": "Setting up {title} failed and Home Assistant keeps retrying: {error}\n\nWhile it retries, the room thermostat attached to the boiler is in control."
+    },
+    "missing_inside_temperature": {
+      "title": "Inside temperature is missing for {title}",
+      "description": "{title} has had no inside temperature, from the sensor or from the thermostat and radiators backing it up, for over 10 minutes and handed the boiler back to the room thermostat. Check the inside temperature sensor. SAT takes control back when it returns."
+    },
+    "missing_outside_temperature": {
+      "title": "Outside temperature is missing for {title}",
+      "description": "{title} has had no outside temperature for over 10 minutes and handed the boiler back to the room thermostat. Check the outside temperature sensor or weather entity. SAT takes control back when it returns."
     }
   }
 }
