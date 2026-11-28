@@ -130,6 +130,7 @@ ATTR_PRE_ACTIVITY_TEMPERATURE = "pre_activity_temperature"
 # How long the last control setpoint is refreshed while inputs are missing,
 # before the boiler goes back to the room thermostat
 INPUTS_MISSING_GRACE_PERIOD = timedelta(minutes=10)
+TARGET_CHANGE_SATURATION_WINDOW = timedelta(minutes=5)
 
 INSIDE_FALLBACK_DELAY = timedelta(minutes=2)
 
@@ -184,7 +185,10 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             "error",
             "integral",
             "proportional",
+            "pulse_width_modulation_boiler_temperature",
+            "pulse_width_modulation_cycle_starts",
             "pulse_width_modulation_duty_cycle",
+            "pulse_width_modulation_switched_at",
         }
     )
 
@@ -258,6 +262,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self._inside_source: InsideSource | None = None
         self._inside_temperature: float | None = None
         self._valves_open = True
+        self._target_temperature_changed_at: datetime | None = None
         self.control_paused = False
         self.calibration: asyncio.Task[None] | None = None
         self._control_lock = asyncio.Lock()
@@ -662,6 +667,9 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             "pulse_width_modulation_enabled": self.pulse_width_modulation_enabled,
             "pulse_width_modulation_state": self.pwm.status.name,
             "pulse_width_modulation_duty_cycle": self.pwm.duty_cycle,
+            "pulse_width_modulation_switched_at": self.pwm.switched_at,
+            "pulse_width_modulation_boiler_temperature": self.pwm.boiler_temperature,
+            "pulse_width_modulation_cycle_starts": self.pwm.cycle_starts,
         }
 
     @property
@@ -1412,7 +1420,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             if not self.pulse_width_modulation_enabled:
                 self.pwm.reset()
             elif not valves_open:
-                self.pwm.reset()
+                self.pwm.suspend()
                 self.pwm.enable()
             else:
                 await self.pwm.update(
@@ -1420,6 +1428,22 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                     boiler=self._coordinator.boiler,
                     requested_setpoint=self._calculated_setpoint,
                 )
+
+                # A saturated duty cycle after a new target means PWM has nothing left to modulate
+                if (
+                    self._coordinator.supports_setpoint_management
+                    and not self._force_pulse_width_modulation
+                    and self._dynamic_minimum_setpoint
+                    and self._minimum_setpoint_version != DYNAMIC_MINIMUM_SETPOINT_VERSION_1
+                    and self.pwm.duty_cycle is not None
+                    and self.pwm.duty_cycle[1] == 0
+                    and self._target_temperature_changed_at is not None
+                    and dt_util.utcnow() - self._target_temperature_changed_at
+                    <= TARGET_CHANGE_SATURATION_WINDOW
+                ):
+                    _LOGGER.info("The duty cycle saturated after a target change, leaving PWM.")
+                    self._target_temperature_changed_at = None
+                    self.pwm.disable()
 
             # The next flame-off must be judged against the PWM state after this step
             self._coordinator.update_flame(pwm_state=self.pwm.state)
@@ -1615,6 +1639,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
         # Set the new target temperature
         self._attr_native_target_temperature = temperature
+        self._target_temperature_changed_at = dt_util.utcnow()
 
         if cascade:
             # Set the target temperature for each main climate

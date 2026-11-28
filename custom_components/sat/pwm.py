@@ -3,10 +3,16 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
-from time import monotonic
+from time import monotonic, time
 from typing import TYPE_CHECKING
 
-from .const import HEATER_STARTUP_TIMEFRAME, MINIMUM_SETPOINT, BoilerStatus, PWMStatus
+from .const import (
+    HEATER_STARTUP_TIMEFRAME,
+    MINIMUM_SETPOINT,
+    PWM_IGNITION_TIMEOUT_SECONDS,
+    BoilerStatus,
+    PWMStatus,
+)
 from .flame import Flame
 from .setpoint_adjuster import SetpointAdjuster
 
@@ -79,8 +85,8 @@ class PWM:
         self._setpoint_adjuster = SetpointAdjuster()
 
         # The cycles per hour limit spans resets, otherwise every PID reset would start a new cycle
-        self._current_cycle: int = 0
-        self._first_duty_cycle_start: float | None = None
+        self._cycle_starts: list[float] = []
+        self._restored_boiler_temperature: float | None = None
 
         _LOGGER.debug(
             "Initialized PWM control with duty cycle thresholds - Lower: %.2f%%, Upper: %.2f%%",
@@ -97,11 +103,40 @@ class PWM:
         self._last_update: float = monotonic()
         self._duty_cycle: tuple[int, int] | None = None
         self._last_duty_cycle_percentage: float | None = None
+        self._waiting_for_flame_on: bool = False
+        self._flame_on_at: float | None = None
+        self._restored_switched_at: float | None = None
 
     def restore(self, state: State) -> None:
         """Restore the PWM controller from a saved state."""
-        if enabled := state.attributes.get("pulse_width_modulation_enabled"):
+        attributes = state.attributes
+
+        if enabled := attributes.get("pulse_width_modulation_enabled"):
             self._enabled = bool(enabled)
+
+        # Persisted as wall-clock times: monotonic time restarts with the process
+        wall_now = time()
+        offset = monotonic() - wall_now
+
+        if isinstance(starts := attributes.get("pulse_width_modulation_cycle_starts"), list):
+            self._cycle_starts = [
+                start + offset
+                for start in starts
+                if isinstance(start, int | float) and 0 <= wall_now - start <= SECONDS_PER_HOUR
+            ]
+
+        switched_at = attributes.get("pulse_width_modulation_switched_at")
+        if (
+            attributes.get("pulse_width_modulation_state")
+            in (PWMStatus.ON.name, PWMStatus.OFF.name)
+            and isinstance(switched_at, int | float)
+            and switched_at <= wall_now
+        ):
+            self._restored_switched_at = switched_at + offset
+
+        temperature = attributes.get("pulse_width_modulation_boiler_temperature")
+        if isinstance(temperature, int | float) and temperature > self._heating_curve.base_offset:
+            self._restored_boiler_temperature = float(temperature)
 
     def enable(self) -> None:
         """Enable the PWM control."""
@@ -113,6 +148,19 @@ class PWM:
         self._enabled = False
         self._setpoint = None
         self._setpoint_adjuster.reset()
+
+    def suspend(self) -> None:
+        """Pause the cycle while the heater is off, keeping the OFF phase timing and the cap."""
+        if self._status == PWMStatus.IDLE:
+            return
+
+        if self._status == PWMStatus.ON:
+            self._last_update = monotonic()
+            _LOGGER.info("Suspending the ON phase, the heater is switched off.")
+
+        self._status = PWMStatus.OFF
+        self._waiting_for_flame_on = False
+        self._flame_on_at = None
 
     async def update(
         self, boiler: BoilerState, flame: FlameState, requested_setpoint: float | None
@@ -134,27 +182,40 @@ class PWM:
 
             return
 
+        if self._restored_boiler_temperature is not None:
+            self._last_boiler_temperature = self._restored_boiler_temperature
+            self._restored_boiler_temperature = None
+
+        if self._restored_switched_at is not None:
+            self._status = PWMStatus.OFF
+            self._last_update = self._restored_switched_at
+            self._restored_switched_at = None
+            _LOGGER.info(
+                "Resumed PWM in the OFF phase from the switch %.0fs ago.",
+                monotonic() - self._last_update,
+            )
+
         if self._last_boiler_temperature is None:
             self._last_boiler_temperature = boiler.flow_temperature
             _LOGGER.debug("Initialized last boiler temperature to %.1f°C", boiler.flow_temperature)
 
-        if (
-            self._first_duty_cycle_start is None
-            or (monotonic() - self._first_duty_cycle_start) > SECONDS_PER_HOUR
-        ):
-            self._current_cycle = 0
-            self._first_duty_cycle_start = monotonic()
-            _LOGGER.info("CYCLES count reset for the rolling hour.")
+        self._cycle_starts = [
+            start for start in self._cycle_starts if (monotonic() - start) <= SECONDS_PER_HOUR
+        ]
 
         elapsed = monotonic() - self._last_update
         self._duty_cycle = self._calculate_duty_cycle(
             requested_setpoint, self._last_boiler_temperature, boiler
         )
 
-        # Update boiler temperature if heater has just started up; hot water heats the flow far
-        # past what the radiators see
-        if self._status == PWMStatus.ON and not boiler.hot_water_active:
-            if elapsed <= HEATER_STARTUP_TIMEFRAME:
+        # Hot water heats the flow far past what the radiators see
+        heating_burn = flame.is_active and not boiler.hot_water_active
+
+        if self._status == PWMStatus.ON and heating_burn:
+            if self._flame_on_at is None:
+                self._flame_on_at = monotonic()
+
+            if monotonic() - self._flame_on_at <= HEATER_STARTUP_TIMEFRAME:
                 self._last_boiler_temperature = (
                     self._alpha * boiler.flow_temperature
                     + (1 - self._alpha) * self._last_boiler_temperature
@@ -166,6 +227,9 @@ class PWM:
             else:
                 self._last_boiler_temperature = boiler.flow_temperature
                 _LOGGER.debug("Updated last boiler temperature to %.1f°C", boiler.flow_temperature)
+        elif self._status == PWMStatus.ON and self._flame_on_at is not None:
+            self._flame_on_at = None
+            _LOGGER.info("The heating burn stopped, the next one restarts the warm-up window.")
 
         # Control the adjusted setpoint
         if (
@@ -215,6 +279,22 @@ class PWM:
             self.disable()
             return
 
+        if self._status == PWMStatus.ON and self._waiting_for_flame_on:
+            if heating_burn:
+                self._waiting_for_flame_on = False
+                self._flame_on_at = self._last_update = monotonic()
+                _LOGGER.info("The ON phase is synced to the flame ignition.")
+            elif (
+                elapsed >= PWM_IGNITION_TIMEOUT_SECONDS
+                or self._duty_cycle[0] < HEATER_STARTUP_TIMEFRAME
+            ):
+                self._waiting_for_flame_on = False
+                self._status = PWMStatus.OFF
+                self._last_update = monotonic()
+                _LOGGER.warning("No ignition in time or no demand left. Switching to OFF state.")
+
+            return
+
         if (
             self._status == PWMStatus.ON
             and sum(ended >= self._last_update for ended in flame.cut_short_burn_ends)
@@ -234,18 +314,21 @@ class PWM:
             and self._duty_cycle[0] >= HEATER_STARTUP_TIMEFRAME
             and (elapsed >= self._duty_cycle[1] or self._status == PWMStatus.IDLE)
         ):
-            if self._current_cycle >= self._cycles.maximum_count:
+            if self.cycles_this_hour >= self._cycles.maximum_count:
                 _LOGGER.info("Reached max cycles per hour, preventing new duty cycle.")
                 self._status = PWMStatus.OFF
                 return
 
-            self._current_cycle += 1
+            self._cycle_starts.append(monotonic())
             self._status = PWMStatus.ON
             self._last_update = monotonic()
+            self._waiting_for_flame_on = not heating_burn
+            self._flame_on_at = monotonic() if heating_burn else None
             if not boiler.hot_water_active:
                 self._last_boiler_temperature = boiler.flow_temperature
             _LOGGER.info(
-                "Starting new duty cycle (ON state). Current CYCLES count: %d", self._current_cycle
+                "Starting new duty cycle (ON state). Current CYCLES count: %d",
+                self.cycles_this_hour,
             )
             return
 
@@ -327,7 +410,7 @@ class PWM:
             _LOGGER.debug(
                 "Low duty cycle range, cycles this hour: %d. "
                 "Calculated on_time: %d seconds, off_time: %d seconds.",
-                self._current_cycle,
+                self.cycles_this_hour,
                 on_time,
                 off_time,
             )
@@ -341,7 +424,7 @@ class PWM:
             _LOGGER.debug(
                 "Mid-range duty cycle, cycles this hour: %d. "
                 "Calculated on_time: %d seconds, off_time: %d seconds.",
-                self._current_cycle,
+                self.cycles_this_hour,
                 on_time,
                 off_time,
             )
@@ -358,7 +441,7 @@ class PWM:
             _LOGGER.debug(
                 "High duty cycle range, cycles this hour: %d. "
                 "Calculated on_time: %d seconds, off_time: %d seconds.",
-                self._current_cycle,
+                self.cycles_this_hour,
                 on_time,
                 off_time,
             )
@@ -375,6 +458,30 @@ class PWM:
             off_time,
         )
         return int(on_time), int(off_time)
+
+    @property
+    def cycles_this_hour(self) -> int:
+        """Number of duty cycles started in the last hour."""
+        return len(self._cycle_starts)
+
+    @property
+    def switched_at(self) -> float | None:
+        """Wall-clock time of the last phase switch, or None while idle."""
+        if self._status == PWMStatus.IDLE:
+            return None
+
+        return time() - (monotonic() - self._last_update)
+
+    @property
+    def boiler_temperature(self) -> float | None:
+        """The learned boiler temperature used for the duty cycle."""
+        return self._last_boiler_temperature
+
+    @property
+    def cycle_starts(self) -> list[float]:
+        """Wall-clock start times of the duty cycles in the last hour."""
+        offset = time() - monotonic()
+        return [start + offset for start in self._cycle_starts]
 
     @property
     def enabled(self) -> bool:

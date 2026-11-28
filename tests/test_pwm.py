@@ -3,12 +3,14 @@
 import logging
 from dataclasses import replace
 from datetime import timedelta
+from time import time
 from typing import TYPE_CHECKING, Any, Literal, TypeIs
 from unittest.mock import PropertyMock, patch
 
 import pytest
 from homeassistant.components.climate import HVACMode
-from pytest_homeassistant.common import MockConfigEntry
+from homeassistant.core import State
+from pytest_homeassistant.common import MockConfigEntry, mock_restore_cache
 
 from custom_components.sat.climate import SatClimate
 from custom_components.sat.const import (
@@ -19,16 +21,20 @@ from custom_components.sat.const import (
     CONF_HEATING_SYSTEM,
     CONF_MAXIMUM_SETPOINT,
     CONF_MINIMUM_SETPOINT,
+    CONF_OVERSHOOT_PROTECTION,
     CONF_RADIATORS,
     DOMAIN,
+    DYNAMIC_MINIMUM_SETPOINT_VERSION_2,
     HEATING_SYSTEM_RADIATORS,
     MINIMUM_SETPOINT,
+    PWM_IGNITION_TIMEOUT_SECONDS,
     BoilerStatus,
     FlameStatus,
     PWMStatus,
 )
 from custom_components.sat.coordinator import DeviceState
 from custom_components.sat.fake import SatFakeCoordinator
+from custom_components.sat.pwm import PWM, CycleConfig
 from tests.const import DEFAULT_USER_DATA
 
 if TYPE_CHECKING:
@@ -41,7 +47,7 @@ def is_off(status: PWMStatus) -> TypeIs[Literal[PWMStatus.OFF]]:
 
 
 async def setup_climate(
-    hass: HomeAssistant, options: dict[str, Any]
+    hass: HomeAssistant, options: dict[str, Any], data: dict[str, Any] | None = None
 ) -> tuple[MockConfigEntry, SatClimate, SatFakeCoordinator]:
     hass.states.async_set("sensor.test_inside_sensor", "20.9")
     hass.states.async_set("sensor.test_outside_sensor", "9.9")
@@ -52,6 +58,7 @@ async def setup_climate(
             **DEFAULT_USER_DATA,
             CONF_HEATING_SYSTEM: HEATING_SYSTEM_RADIATORS,
             CONF_MINIMUM_SETPOINT: 57,
+            **(data or {}),
         },
         options={CONF_HEATING_CURVE_COEFFICIENT: 1.8, CONF_MAXIMUM_SETPOINT: 75, **options},
     )
@@ -516,3 +523,361 @@ async def test_hot_water_flow_does_not_shape_the_duty_cycle(
     assert climate.pwm.status == PWMStatus.ON
     assert climate.pwm.duty_cycle == duty_cycle
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+BOILER_TEMPERATURE = 57.0
+
+
+async def prepare_pwm(hass: HomeAssistant) -> tuple[SatClimate, SatFakeCoordinator, PWM, float]:
+    _, climate, coordinator = await setup_climate(hass, {})
+    await coordinator.async_set_boiler_temperature(BOILER_TEMPERATURE)
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await climate.async_control_heating_loop()
+
+    pwm = PWM(
+        CycleConfig(maximum_time=780, maximum_count=4),
+        climate.heating_curve,
+        automatic_duty_cycle=True,
+    )
+    base_offset = climate.heating_curve.base_offset
+    requested = base_offset + 0.5 * (BOILER_TEMPERATURE - base_offset)
+    return climate, coordinator, pwm, requested
+
+
+async def tick(
+    pwm: PWM,
+    coordinator: SatFakeCoordinator,
+    requested: float,
+    *,
+    flame: bool = False,
+    hot_water: bool = False,
+    flow: float = BOILER_TEMPERATURE,
+) -> None:
+    await pwm.update(
+        boiler=replace(
+            coordinator.boiler,
+            flame_active=flame,
+            hot_water_active=hot_water,
+            flow_temperature=flow,
+        ),
+        flame=replace(coordinator.flame, is_active=flame, is_inactive=not flame),
+        requested_setpoint=requested,
+    )
+
+
+def saved(pwm: PWM) -> State:
+    return State(
+        "climate.test",
+        "heat",
+        {
+            "pulse_width_modulation_enabled": True,
+            "pulse_width_modulation_state": pwm.status.name,
+            "pulse_width_modulation_switched_at": pwm.switched_at,
+            "pulse_width_modulation_boiler_temperature": pwm.boiler_temperature,
+            "pulse_width_modulation_cycle_starts": pwm.cycle_starts,
+        },
+    )
+
+
+async def test_cycle_cap_is_a_rolling_hour(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    _, coordinator, pwm, requested = await prepare_pwm(hass)
+    starts = [time() - age for age in (3200, 3000, 2900, 2800)]
+    pwm.restore(State("climate.test", "heat", {"pulse_width_modulation_cycle_starts": starts}))
+
+    await tick(pwm, coordinator, requested)
+    assert pwm.status == PWMStatus.OFF
+    assert pwm.cycles_this_hour == 4
+
+    freezer.tick(timedelta(seconds=460))
+    await tick(pwm, coordinator, requested)
+    assert pwm.status == PWMStatus.ON
+    assert pwm.cycles_this_hour == 4
+
+
+async def test_restart_resumes_the_off_phase_and_the_cycle_count(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    climate, coordinator, pwm, requested = await prepare_pwm(hass)
+    await tick(pwm, coordinator, requested, flame=True)
+    assert pwm.status == PWMStatus.ON
+    assert pwm.duty_cycle is not None
+    off_time = pwm.duty_cycle[1]
+    state = saved(pwm)
+
+    freezer.tick(timedelta(seconds=60))
+    restarted = PWM(
+        CycleConfig(maximum_time=780, maximum_count=4),
+        climate.heating_curve,
+        automatic_duty_cycle=True,
+    )
+    restarted.restore(state)
+    assert restarted.cycles_this_hour == 1
+
+    await tick(restarted, coordinator, requested)
+    assert restarted.status == PWMStatus.OFF
+
+    freezer.tick(timedelta(seconds=off_time))
+    await tick(restarted, coordinator, requested)
+    assert restarted.status == PWMStatus.ON
+    assert restarted.cycles_this_hour == 2
+
+
+async def test_restore_keeps_the_learned_boiler_temperature(hass: HomeAssistant) -> None:
+    climate, coordinator, pwm, requested = await prepare_pwm(hass)
+    pwm.restore(
+        State(
+            "climate.test",
+            "heat",
+            {
+                "pulse_width_modulation_state": PWMStatus.OFF.name,
+                "pulse_width_modulation_switched_at": time() - 10,
+                "pulse_width_modulation_boiler_temperature": 54.0,
+            },
+        )
+    )
+
+    await tick(pwm, coordinator, requested, flow=40.0)
+
+    assert pwm.status == PWMStatus.OFF
+    assert pwm.boiler_temperature == 54.0
+    base_offset = climate.heating_curve.base_offset
+    assert pwm.last_duty_cycle_percentage == round(
+        (requested - base_offset) / (54.0 - base_offset) * 100, 2
+    )
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {},
+        {"pulse_width_modulation_cycle_starts": "later"},
+        {"pulse_width_modulation_cycle_starts": [None, "x", time() + 3600, time() - 7200]},
+        {"pulse_width_modulation_state": "ON", "pulse_width_modulation_switched_at": "later"},
+        {"pulse_width_modulation_state": "ON", "pulse_width_modulation_switched_at": time() + 3600},
+        {"pulse_width_modulation_state": "IDLE", "pulse_width_modulation_switched_at": time() - 10},
+        {"pulse_width_modulation_boiler_temperature": "warm"},
+        {"pulse_width_modulation_boiler_temperature": 0.0},
+    ],
+)
+async def test_unusable_restored_data_keeps_the_current_behaviour(
+    hass: HomeAssistant, attributes: dict[str, Any]
+) -> None:
+    _, coordinator, pwm, requested = await prepare_pwm(hass)
+    pwm.restore(
+        State("climate.test", "heat", {"pulse_width_modulation_enabled": True, **attributes})
+    )
+
+    await tick(pwm, coordinator, requested, flow=50.0)
+
+    assert pwm.enabled
+    assert pwm.status == PWMStatus.ON
+    assert pwm.cycles_this_hour == 1
+    assert pwm.boiler_temperature == 50.0
+
+
+async def test_climate_restores_the_pwm_phase_from_its_attributes(hass: HomeAssistant) -> None:
+    switched_at = time() - 30
+    mock_restore_cache(
+        hass,
+        [
+            State(
+                "climate.mock_title",
+                HVACMode.HEAT,
+                {
+                    "temperature": 21.0,
+                    "pulse_width_modulation_enabled": True,
+                    "pulse_width_modulation_state": PWMStatus.ON.name,
+                    "pulse_width_modulation_switched_at": switched_at,
+                    "pulse_width_modulation_boiler_temperature": 54.0,
+                    "pulse_width_modulation_cycle_starts": [switched_at],
+                },
+            )
+        ],
+    )
+
+    entry, climate, coordinator = await setup_climate(
+        hass, {CONF_FORCE_PULSE_WIDTH_MODULATION: True}
+    )
+    await coordinator.async_set_boiler_temperature(BOILER_TEMPERATURE)
+    await climate.async_control_heating_loop()
+
+    assert climate.pwm.cycles_this_hour == 1
+    assert climate.pwm.status == PWMStatus.OFF
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_the_on_phase_waits_for_the_flame_and_ends_with_its_ignition(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    _, coordinator, pwm, requested = await prepare_pwm(hass)
+
+    await tick(pwm, coordinator, requested)
+    assert pwm.status == PWMStatus.ON
+    assert pwm.duty_cycle is not None
+    on_time = pwm.duty_cycle[0]
+
+    freezer.tick(timedelta(seconds=PWM_IGNITION_TIMEOUT_SECONDS - 60))
+    await tick(pwm, coordinator, requested)
+    assert pwm.status == PWMStatus.ON
+
+    await tick(pwm, coordinator, requested, flame=True)
+    freezer.tick(timedelta(seconds=on_time - 10))
+    await tick(pwm, coordinator, requested, flame=True)
+    assert pwm.status == PWMStatus.ON
+
+    freezer.tick(timedelta(seconds=20))
+    await tick(pwm, coordinator, requested, flame=True)
+    assert pwm.status == PWMStatus.OFF
+
+
+async def test_no_flame_within_the_timeout_ends_the_phase_and_counts_as_a_cycle(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    _, coordinator, pwm, requested = await prepare_pwm(hass)
+
+    await tick(pwm, coordinator, requested)
+    freezer.tick(timedelta(seconds=PWM_IGNITION_TIMEOUT_SECONDS + 1))
+    await tick(pwm, coordinator, requested)
+
+    assert pwm.status == PWMStatus.OFF
+    assert pwm.cycles_this_hour == 1
+
+
+async def test_a_hot_water_flame_never_starts_the_on_phase(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    _, coordinator, pwm, requested = await prepare_pwm(hass)
+
+    await tick(pwm, coordinator, requested, flame=True, hot_water=True, flow=65.0)
+    freezer.tick(timedelta(seconds=PWM_IGNITION_TIMEOUT_SECONDS - 60))
+    await tick(pwm, coordinator, requested, flame=True, hot_water=True, flow=65.0)
+    assert pwm.status == PWMStatus.ON
+
+    freezer.tick(timedelta(seconds=61))
+    await tick(pwm, coordinator, requested, flame=True, hot_water=True, flow=65.0)
+    assert pwm.status == PWMStatus.OFF
+
+
+async def test_a_flame_dropout_restarts_the_warm_up_window(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    _, coordinator, pwm, requested = await prepare_pwm(hass)
+    await tick(pwm, coordinator, requested, flame=True)
+    assert pwm.status == PWMStatus.ON
+
+    freezer.tick(timedelta(seconds=100))
+    await tick(pwm, coordinator, requested)
+    freezer.tick(timedelta(seconds=100))
+    await tick(pwm, coordinator, requested, flame=True, flow=60.0)
+
+    assert pwm.boiler_temperature == pytest.approx(0.2 * 60.0 + 0.8 * BOILER_TEMPERATURE)
+
+
+async def test_a_gateway_outage_never_counts_as_an_ignition(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    _, coordinator, pwm, requested = await prepare_pwm(hass)
+    await tick(pwm, coordinator, requested)
+    assert pwm.status == PWMStatus.ON
+    switched_at = pwm.switched_at
+
+    await coordinator.async_set_heater_state(DeviceState.OFF)
+    coordinator.update_flame()
+    assert coordinator.flame.is_inactive
+
+    await coordinator.async_set_heater_state(DeviceState.ON)
+    with patch.object(type(coordinator), "online", new_callable=PropertyMock, return_value=False):
+        coordinator.update_flame()
+
+    assert coordinator.flame_active
+    assert coordinator.flame.is_inactive
+
+    freezer.tick(timedelta(seconds=30))
+    await pwm.update(
+        boiler=coordinator.boiler, flame=coordinator.flame, requested_setpoint=requested
+    )
+
+    assert pwm.status == PWMStatus.ON
+    assert pwm.switched_at == switched_at
+
+
+async def test_closed_valves_keep_the_off_phase_running(hass: HomeAssistant) -> None:
+    radiator = {"temperature": 21.0, "current_temperature": 20.8}
+    hass.states.async_set("climate.radiator", HVACMode.HEAT, {"hvac_action": "heating", **radiator})
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **DEFAULT_USER_DATA,
+            CONF_HEATING_SYSTEM: HEATING_SYSTEM_RADIATORS,
+            CONF_MINIMUM_SETPOINT: 57,
+            CONF_MAXIMUM_SETPOINT: 75,
+            CONF_RADIATORS: ["climate.radiator"],
+        },
+        options={CONF_HEATING_CURVE_COEFFICIENT: 1.8, CONF_FORCE_PULSE_WIDTH_MODULATION: True},
+    )
+    hass.states.async_set("sensor.test_inside_sensor", "20.9")
+    hass.states.async_set("sensor.test_outside_sensor", "9.9")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    climate, coordinator = entry.runtime_data.climate, entry.runtime_data.coordinator
+
+    await coordinator.async_set_boiler_temperature(57)
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await climate.async_control_heating_loop()
+    assert climate.pwm.status == PWMStatus.ON
+    cycles = climate.pwm.cycles_this_hour
+
+    hass.states.async_set("climate.radiator", HVACMode.HEAT, {"hvac_action": "idle", **radiator})
+    await climate.async_control_heating_loop()
+    assert climate.pwm.enabled
+    assert climate.pwm.status == PWMStatus.OFF
+    assert climate.pwm.cycles_this_hour == cycles
+
+    hass.states.async_set("climate.radiator", HVACMode.HEAT, {"hvac_action": "heating", **radiator})
+    await climate.async_control_heating_loop()
+    assert climate.pwm.status == PWMStatus.OFF
+    assert climate.pwm.cycles_this_hour == cycles
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_saturated_duty_cycle_after_a_target_change_leaves_pwm(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, climate, coordinator = await setup_climate(
+        hass,
+        {
+            CONF_DYNAMIC_MINIMUM_SETPOINT: True,
+            CONF_DYNAMIC_MINIMUM_SETPOINT_VERSION: DYNAMIC_MINIMUM_SETPOINT_VERSION_2,
+        },
+        {CONF_OVERSHOOT_PROTECTION: True},
+    )
+    await coordinator.async_set_boiler_temperature(30)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await climate.async_set_target_temperature(25.0)
+
+    await climate.async_set_pulse_width_modulation(enabled=True)
+    await climate.async_control_heating_loop()
+    assert not climate.pwm.enabled
+
+    freezer.tick(timedelta(minutes=6))
+    await climate.async_set_pulse_width_modulation(enabled=True)
+    await climate.async_control_heating_loop()
+    assert climate.pwm.duty_cycle is not None
+    assert climate.pwm.duty_cycle[1] == 0
+    assert climate.pwm.enabled
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_no_demand_while_waiting_for_the_flame_ends_the_phase(hass: HomeAssistant) -> None:
+    _, coordinator, pwm, requested = await prepare_pwm(hass)
+
+    await tick(pwm, coordinator, requested)
+    assert pwm.status == PWMStatus.ON
+
+    await tick(pwm, coordinator, 0.0)
+    assert pwm.status == PWMStatus.OFF
