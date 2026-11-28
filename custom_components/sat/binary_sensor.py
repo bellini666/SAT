@@ -434,11 +434,16 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
         self._pressure_samples: deque[PressureSample] = deque()
 
     @override
+    async def async_will_remove_from_hass(self) -> None:
+        ir.async_delete_issue(self.hass, DOMAIN, f"boiler_pressure_{self._config_entry.entry_id}")
+
+    @override
     async def async_added_to_hass(self) -> None:
-        if (last_state := await self.async_get_last_state()) is not None:
-            attributes = last_state.attributes
+        if (
+            last_state := await self.async_get_last_state()
+        ) is not None and "last_seen_pressure_timestamp" in last_state.attributes:
             self._last_seen_pressure = dt_util.utcnow().timestamp()
-            self._smoothed_pressure = float_value(attributes.get("smoothed_pressure"))
+            self._smoothed_pressure = float_value(last_state.attributes.get("smoothed_pressure"))
 
         await super().async_added_to_hass()
 
@@ -589,6 +594,12 @@ class SatBoilerTrendsSensor(SatEntity, BinarySensorEntity):
         self._monitor = BoilerHealthMonitor()
 
     @override
+    async def async_will_remove_from_hass(self) -> None:
+        ir.async_delete_issue(
+            self.hass, DOMAIN, f"boiler_pressure_trend_{self._config_entry.entry_id}"
+        )
+
+    @override
     async def async_added_to_hass(self) -> None:
         await self._monitor.async_load(self.hass, self._config_entry.entry_id)
 
@@ -608,7 +619,9 @@ class SatBoilerTrendsSensor(SatEntity, BinarySensorEntity):
                 issue_id,
                 is_fixable=False,
                 severity=ir.IssueSeverity.WARNING,
-                translation_key="boiler_pressure_trend",
+                translation_key=(
+                    "boiler_pressure_trend" if trend.is_slow_loss else "boiler_pressure_top_ups"
+                ),
                 translation_placeholders={
                     "name": self._config_entry.title,
                     "top_ups": str(trend.top_ups),

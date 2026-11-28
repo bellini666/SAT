@@ -5,9 +5,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.core import State
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    mock_restore_cache,
+)
 
 from custom_components.sat.boiler_health import (
     BoilerHealthMonitor,
@@ -19,7 +24,7 @@ from tests.const import DEFAULT_USER_DATA
 
 if TYPE_CHECKING:
     from freezegun.api import FrozenDateTimeFactory
-    from homeassistant.core import HomeAssistant, State
+    from homeassistant.core import HomeAssistant
 
 PRESSURE = "sensor.mock_title_boiler_pressure"
 PRESSURE_HEALTH = "binary_sensor.mock_title_pressure_health"
@@ -52,7 +57,7 @@ async def feed(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     coordinator: SatFakeCoordinator,
-    readings: list[tuple[float, float]],
+    readings: list[tuple[float | None, float]],
     seconds: int,
 ) -> None:
     """Report a (pressure, boiler temperature) reading every `seconds`."""
@@ -120,6 +125,7 @@ async def test_pressure_health_flags_a_leak(
 
     state = get_state(hass, PRESSURE_HEALTH)
     assert state.attributes["pressure_drop_rate_bar_per_hour"] > 0
+    assert state.state == STATE_ON
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -189,6 +195,7 @@ async def test_pressure_health_flags_a_reading_that_stops(
         ([1.8 - 0.002 * index for index in range(20)], False, 0),
         ([1.8 - 0.02 * index for index in range(5)], False, 0),
         ([1.0, 1.0, 1.5, 1.5, 1.0, 1.0, 1.5, 1.5], True, 2),
+        ([1.5, 1.7, 1.5, 1.7], True, 2),
         ([1.8] * 10 + [1.0] * 5 + [1.8 - 0.02 * index for index in range(20)], True, 1),
     ],
 )
@@ -291,4 +298,17 @@ async def test_a_declining_history_raises_a_repair(
     issue = ir.async_get(hass).async_get_issue(DOMAIN, f"boiler_pressure_trend_{ENTRY_ID}")
     assert issue is not None
     assert issue.translation_key == "boiler_pressure_trend"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_restored_unavailable_state_does_not_count_as_a_reading(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    mock_restore_cache(hass, [State(PRESSURE_HEALTH, STATE_UNAVAILABLE)])
+    entry, coordinator = await setup_entry(hass)
+
+    await feed(hass, freezer, coordinator, [(None, 40.0)] * 70, 30)
+
+    assert get_state(hass, PRESSURE_HEALTH).state != STATE_ON
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"boiler_pressure_{ENTRY_ID}") is None
     assert await hass.config_entries.async_unload(entry.entry_id)

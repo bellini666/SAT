@@ -692,6 +692,10 @@
     "boiler_pressure_trend": {
       "title": "Boiler slowly losing pressure",
       "description": "The heating system for {name} has lost about {loss} bar since its last top-up and was topped up {top_ups} times in the last 90 days. This can point to a slow leak or a failing expansion vessel. Check the system or contact your installer."
+    },
+    "boiler_pressure_top_ups": {
+      "title": "Boiler needs frequent top-ups",
+      "description": "The heating system for {name} was topped up {top_ups} times in the last 90 days. This can point to a leak or a failing expansion vessel. Check the system or contact your installer."
     }
   }
 }

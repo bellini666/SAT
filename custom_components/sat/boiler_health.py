@@ -14,8 +14,6 @@ from .const import DOMAIN
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
-STORAGE_SAVE_DELAY_SECONDS = 300
-
 HISTORY_RETENTION_DAYS = 400
 PRESSURE_SAMPLE_INTERVAL_SECONDS = 600.0
 COLD_BOILER_MAXIMUM_CELSIUS = 35.0
@@ -166,7 +164,7 @@ class BoilerHealthMonitor:
         top_up_indexes = [
             index
             for index in range(1, len(measured))
-            if measured[index].pressure - measured[index - 1].pressure
+            if round(measured[index].pressure - measured[index - 1].pressure, 3)
             >= PRESSURE_TOP_UP_MINIMUM_RISE_BAR
         ]
 
@@ -189,7 +187,7 @@ class BoilerHealthMonitor:
 
     def _schedule_save(self) -> None:
         if self._store is not None:
-            self._store.async_delay_save(self._data_to_save, STORAGE_SAVE_DELAY_SECONDS)
+            self._store.async_delay_save(self._data_to_save)
 
     def _data_to_save(self) -> BoilerHealthData:
         return {
