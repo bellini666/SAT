@@ -287,6 +287,14 @@ class SatDataUpdateCoordinator(DataUpdateCoordinator):
         return None
 
     @property
+    def hot_water_temperature(self) -> float | None:
+        return None
+
+    @property
+    def boiler_pressure(self) -> float | None:
+        return None
+
+    @property
     def boiler_temperature_derivative(self) -> float | None:
         if len(self._boiler_temperatures) <= 1:
             return None
@@ -418,6 +426,11 @@ class SatDataUpdateCoordinator(DataUpdateCoordinator):
         value, the coordinator won't be able to retrieve the value.
         """
         return not isinstance(self.manufacturer, (Ideal, Intergas, Geminox, Nefit))
+
+    @property
+    def supports_boiler_pressure(self) -> bool:
+        """Return whether the device reports the central heating water pressure."""
+        return False
 
     @property
     def supports_relative_modulation_management(self) -> bool:

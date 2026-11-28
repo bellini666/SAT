@@ -60,9 +60,12 @@ from .const import (
     CONF_INSIDE_SENSOR_ENTITY_ID,
     CONF_INTEGRAL,
     CONF_MANUFACTURER,
+    CONF_MAXIMUM_BOILER_PRESSURE,
     CONF_MAXIMUM_CONSUMPTION,
+    CONF_MAXIMUM_PRESSURE_DROP_RATE,
     CONF_MAXIMUM_RELATIVE_MODULATION,
     CONF_MAXIMUM_SETPOINT,
+    CONF_MINIMUM_BOILER_PRESSURE,
     CONF_MINIMUM_CONSUMPTION,
     CONF_MINIMUM_SETPOINT,
     CONF_MINIMUM_SETPOINT_ADJUSTMENT_FACTOR,
@@ -72,6 +75,7 @@ from .const import (
     CONF_OUTSIDE_SENSOR_ENTITY_ID,
     CONF_OVERSHOOT_PROTECTION,
     CONF_PID_CONTROLLER_VERSION,
+    CONF_PRESSURE_MAX_VALUE_AGE,
     CONF_PROPORTIONAL,
     CONF_PUSH_SETPOINT_TO_THERMOSTAT,
     CONF_RADIATORS,
@@ -131,7 +135,7 @@ _LOGGER = logging.getLogger(__name__)
 class SatFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     """Config flow for SAT."""
 
-    VERSION = 13
+    VERSION = 14
     MINOR_VERSION = 0
 
     calibration: asyncio.Task[float | None] | None = None
@@ -1177,6 +1181,38 @@ class SatOptionsFlowHandler(OptionsFlowWithReload):
             advanced[
                 vol.Required(CONF_MAXIMUM_CONSUMPTION, default=options[CONF_MAXIMUM_CONSUMPTION])
             ] = selector.NumberSelector(selector.NumberSelectorConfig(min=0, max=8, step=0.1))
+
+        if self.config_entry.data.get(CONF_MODE) == MODE_MQTT_OPENTHERM:
+            advanced[
+                vol.Required(
+                    CONF_MINIMUM_BOILER_PRESSURE, default=options[CONF_MINIMUM_BOILER_PRESSURE]
+                )
+            ] = selector.NumberSelector(
+                selector.NumberSelectorConfig(min=0, max=4, step=0.1, unit_of_measurement="bar")
+            )
+
+            advanced[
+                vol.Required(
+                    CONF_MAXIMUM_BOILER_PRESSURE, default=options[CONF_MAXIMUM_BOILER_PRESSURE]
+                )
+            ] = selector.NumberSelector(
+                selector.NumberSelectorConfig(min=0, max=4, step=0.1, unit_of_measurement="bar")
+            )
+
+            advanced[
+                vol.Required(
+                    CONF_MAXIMUM_PRESSURE_DROP_RATE,
+                    default=options[CONF_MAXIMUM_PRESSURE_DROP_RATE],
+                )
+            ] = selector.NumberSelector(
+                selector.NumberSelectorConfig(min=0, max=3, step=0.05, unit_of_measurement="bar/h")
+            )
+
+            advanced[
+                vol.Required(
+                    CONF_PRESSURE_MAX_VALUE_AGE, default=options[CONF_PRESSURE_MAX_VALUE_AGE]
+                )
+            ] = selector.TimeSelector()
 
         advanced[
             vol.Required(CONF_CLIMATE_VALVE_OFFSET, default=options[CONF_CLIMATE_VALVE_OFFSET])

@@ -227,7 +227,11 @@
               "sample_time": "Tiempo de Muestreo",
               "simulation": "Simulación",
               "target_temperature_step": "Paso de Temperatura Objetivo",
-              "thermal_comfort": "Confort Térmico"
+              "thermal_comfort": "Confort Térmico",
+              "minimum_boiler_pressure": "Presión mínima de la caldera",
+              "maximum_boiler_pressure": "Presión máxima de la caldera",
+              "maximum_pressure_drop_rate": "Caída de presión máxima por hora",
+              "pressure_max_value_age": "Edad máxima del valor de presión"
             },
             "data_description": {
               "climate_valve_offset": "Compensación para ajustar el grado de apertura de la válvula climática.",
@@ -237,7 +241,11 @@
               "minimum_consumption": "El consumo mínimo de gas cuando la caldera está activa.",
               "sample_time": "El intervalo de tiempo mínimo entre actualizaciones del controlador PID.",
               "target_temperature_step": "Ajustar el paso de la temperatura objetivo para una afinación precisa de los niveles de confort.",
-              "thermal_comfort": "Habilitar el uso del Índice de Simmer para ajuste de confort térmico."
+              "thermal_comfort": "Habilitar el uso del Índice de Simmer para ajuste de confort térmico.",
+              "minimum_boiler_pressure": "Umbral inferior de presión para la detección del estado (bar).",
+              "maximum_boiler_pressure": "Umbral superior de presión para la detección del estado (bar).",
+              "maximum_pressure_drop_rate": "Caída de presión máxima permitida antes de señalar un problema (bar/h).",
+              "pressure_max_value_age": "Edad máxima de una lectura de presión antes de señalar un problema."
             }
           }
         }

@@ -2,6 +2,7 @@
 
 from typing import TYPE_CHECKING
 
+import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -222,3 +223,32 @@ async def test_v1_keeps_a_maximum_setpoint_from_options(hass: HomeAssistant) -> 
     await hass.async_block_till_done()
 
     assert entry.options["maximum_setpoint"] == 70
+
+
+@pytest.mark.usefixtures("mqtt_mock", "instant_mqtt_command_delay")
+async def test_v13_adds_the_pressure_options(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=13,
+        unique_id="otgw",
+        data={
+            **DEFAULT_USER_DATA,
+            "mode": "mqtt_opentherm",
+            "device": "otgw",
+            "mqtt_topic": "OTGW",
+            "minimum_setpoint": 45,
+        },
+        options={"maximum_pressure_drop_rate": 0.5},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.options == {
+        "minimum_boiler_pressure": 0.8,
+        "maximum_boiler_pressure": 2.5,
+        "maximum_pressure_drop_rate": 0.5,
+        "pressure_max_value_age": "00:30:00",
+    }
+    assert await hass.config_entries.async_unload(entry.entry_id)

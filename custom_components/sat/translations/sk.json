@@ -238,7 +238,11 @@
               "sample_time": "Čas vzorky",
               "simulation": "Simulácia",
               "target_temperature_step": "Krok cieľovej teploty",
-              "thermal_comfort": "Tepelný komfort"
+              "thermal_comfort": "Tepelný komfort",
+              "minimum_boiler_pressure": "Minimálny tlak kotla",
+              "maximum_boiler_pressure": "Maximálny tlak kotla",
+              "maximum_pressure_drop_rate": "Maximálny pokles tlaku za hodinu",
+              "pressure_max_value_age": "Maximálny vek hodnoty tlaku"
             },
             "data_description": {
               "climate_valve_offset": "Offset na nastavenie stupňa otvorenia klimatizačného ventilu.",
@@ -248,7 +252,11 @@
               "minimum_consumption": "Minimálna spotreba plynu, keď je kotol aktívny.",
               "sample_time": "Minimálny časový interval medzi aktualizáciami PID regulátora.",
               "target_temperature_step": "Upravte krok cieľovej teploty pre jemné doladenie úrovní komfortu.",
-              "thermal_comfort": "Povoľte používanie indexu Simmer na nastavenie tepelného komfortu."
+              "thermal_comfort": "Povoľte používanie indexu Simmer na nastavenie tepelného komfortu.",
+              "minimum_boiler_pressure": "Dolná hranica tlaku pre kontrolu stavu (bar).",
+              "maximum_boiler_pressure": "Horná hranica tlaku pre kontrolu stavu (bar).",
+              "maximum_pressure_drop_rate": "Maximálny povolený pokles tlaku pred nahlásením problému (bar/h).",
+              "pressure_max_value_age": "Maximálny vek merania tlaku pred nahlásením problému."
             }
           }
         }

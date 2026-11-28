@@ -25,6 +25,8 @@ DATA_MAXIMUM_CONTROL_SETPOINT = "MaxTSet"
 DATA_REL_MOD_LEVEL = "RelModLevel"
 DATA_BOILER_TEMPERATURE = "Tboiler"
 DATA_RETURN_TEMPERATURE = "Tret"
+DATA_HOT_WATER_TEMPERATURE = "Tdhw"
+DATA_CENTRAL_HEATING_WATER_PRESSURE = "CHPressure"
 DATA_DHW_ENABLE = "domestichotwater"
 DATA_CENTRAL_HEATING = "centralheating"
 DATA_SLAVE_MEMBERID = "slave_memberid_code"
@@ -74,6 +76,11 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
     @override
     @property
     def supports_hot_water_setpoint_management(self) -> bool:
+        return True
+
+    @override
+    @property
+    def supports_boiler_pressure(self) -> bool:
         return True
 
     @override
@@ -188,6 +195,24 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
 
     @override
     @property
+    def hot_water_temperature(self) -> float | None:
+        if (value := float_value(self._live_value(DATA_HOT_WATER_TEMPERATURE))) is not None:
+            return value
+
+        return super().hot_water_temperature
+
+    @override
+    @property
+    def boiler_pressure(self) -> float | None:
+        if (
+            value := float_value(self._live_value(DATA_CENTRAL_HEATING_WATER_PRESSURE))
+        ) is not None:
+            return value
+
+        return super().boiler_pressure
+
+    @override
+    @property
     def relative_modulation_value(self) -> float | None:
         if (value := float_value(self._live_value(DATA_REL_MOD_LEVEL))) is not None:
             return value
@@ -297,6 +322,8 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
             DATA_REL_MOD_LEVEL,
             DATA_BOILER_TEMPERATURE,
             DATA_RETURN_TEMPERATURE,
+            DATA_HOT_WATER_TEMPERATURE,
+            DATA_CENTRAL_HEATING_WATER_PRESSURE,
             DATA_BOILER_CAPACITY,
             DATA_REL_MIN_MOD_LEVEL,
             DATA_REL_MIN_MOD_LEVEL_LEGACY,
@@ -310,21 +337,21 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
 
     @override
     async def async_set_control_setpoint(self, value: float) -> None:
-        await self._publish_command(f"CS={value}")
+        await self._publish_command(f"CS={value:.1f}")
         await self._publish_command("PM=25")
 
         await super().async_set_control_setpoint(value)
 
     @override
     async def async_set_control_hot_water_setpoint(self, value: float) -> None:
-        if await self._publish_command(f"SW={value}"):
+        if await self._publish_command(f"SW={value:.1f}"):
             self._hot_water_setpoint = value
 
         await super().async_set_control_hot_water_setpoint(value)
 
     @override
     async def async_set_control_thermostat_setpoint(self, value: float) -> None:
-        await self._publish_command(f"TC={value}")
+        await self._publish_command(f"TC={value:.1f}")
 
         await super().async_set_control_thermostat_setpoint(value)
 
@@ -356,7 +383,7 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
 
     @override
     async def async_set_control_max_setpoint(self, value: float) -> None:
-        await self._publish_command(f"SH={value}")
+        await self._publish_command(f"SH={value:.1f}")
 
         await super().async_set_control_max_setpoint(value)
 

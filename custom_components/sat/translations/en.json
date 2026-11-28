@@ -254,7 +254,11 @@
               "target_temperature_step": "Target Temperature Step",
               "thermal_comfort": "Thermal Comfort",
               "calibration_flame_timeout": "Calibration flame timeout",
-              "calibration_plateau_timeout": "Calibration plateau timeout"
+              "calibration_plateau_timeout": "Calibration plateau timeout",
+              "minimum_boiler_pressure": "Minimum boiler pressure",
+              "maximum_boiler_pressure": "Maximum boiler pressure",
+              "maximum_pressure_drop_rate": "Maximum pressure drop rate",
+              "pressure_max_value_age": "Pressure max value age"
             },
             "data_description": {
               "climate_valve_offset": "Offset to adjust the opening degree of the climate valve.",
@@ -266,7 +270,11 @@
               "target_temperature_step": "Adjust the target temperature step for fine-tuning comfort levels.",
               "thermal_comfort": "Enable the use of the Simmer Index for thermal comfort adjustment.",
               "calibration_flame_timeout": "How long the overshoot protection calibration waits for the burner to light.",
-              "calibration_plateau_timeout": "How long the overshoot protection calibration heats while waiting for a stable flow temperature."
+              "calibration_plateau_timeout": "How long the overshoot protection calibration heats while waiting for a stable flow temperature.",
+              "minimum_boiler_pressure": "Lower pressure threshold for health detection (bar).",
+              "maximum_boiler_pressure": "Upper pressure threshold for health detection (bar).",
+              "maximum_pressure_drop_rate": "Maximum allowed pressure drop rate before flagging health (bar/h).",
+              "pressure_max_value_age": "Maximum age of a pressure reading before marking health as unhealthy."
             }
           }
         }
@@ -426,6 +434,12 @@
       },
       "otgw_ovrd_high_byte": {
         "name": "Gateway override high byte"
+      },
+      "pressure_health": {
+        "name": "Pressure health"
+      },
+      "boiler_trends": {
+        "name": "Boiler trends"
       }
     },
     "number": {
@@ -625,11 +639,19 @@
       },
       "otgw_vref": {
         "name": "Gateway reference voltage setting"
+      },
+      "boiler_pressure": {
+        "name": "Boiler pressure"
       }
     },
     "button": {
       "calibrate_overshoot_protection": {
         "name": "Calibrate overshoot protection"
+      }
+    },
+    "water_heater": {
+      "hot_water": {
+        "name": "Hot water"
       }
     }
   },
@@ -662,6 +684,18 @@
     "missing_outside_temperature": {
       "title": "Outside temperature is missing for {title}",
       "description": "{title} has had no outside temperature for over 10 minutes and handed the boiler back to the room thermostat. Check the outside temperature sensor or weather entity. SAT takes control back when it returns."
+    },
+    "boiler_pressure": {
+      "title": "Boiler pressure unhealthy",
+      "description": "The boiler pressure for {name} is out of range or dropping fast (currently {pressure} bar). Check the system for leaks and top up the water pressure if needed."
+    },
+    "boiler_pressure_trend": {
+      "title": "Boiler slowly losing pressure",
+      "description": "The heating system for {name} has lost about {loss} bar since its last top-up and was topped up {top_ups} times in the last 90 days. This can point to a slow leak or a failing expansion vessel. Check the system or contact your installer."
+    },
+    "boiler_pressure_top_ups": {
+      "title": "Boiler needs frequent top-ups",
+      "description": "The heating system for {name} was topped up {top_ups} times in the last 90 days. This can point to a leak or a failing expansion vessel. Check the system or contact your installer."
     }
   }
 }

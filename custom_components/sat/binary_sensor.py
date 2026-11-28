@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from statistics import linear_regression
 from time import monotonic
 from typing import TYPE_CHECKING, override
 
@@ -15,16 +18,26 @@ from homeassistant.const import (
     EntityCategory,
 )
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.start import async_at_start
+from homeassistant.util import dt as dt_util
 
+from .boiler_health import BoilerHealthMonitor
 from .const import (
+    CONF_MAXIMUM_BOILER_PRESSURE,
+    CONF_MAXIMUM_PRESSURE_DROP_RATE,
+    CONF_MINIMUM_BOILER_PRESSURE,
+    CONF_PRESSURE_MAX_VALUE_AGE,
     CONF_WINDOW_SENSORS,
+    DOMAIN,
+    OPTIONS_DEFAULTS,
     BoilerStatus,
     FlameStatus,
 )
 from .entity import SatClimateEntity, SatEntity
-from .helpers import seconds_since
+from .helpers import convert_time_str_to_seconds, float_value, seconds_since
 from .mqtt.opentherm import SatOpenThermMqttCoordinator
 from .serial import SatSerialCoordinator
 from .serial import binary_sensor as serial_binary_sensor
@@ -40,6 +53,14 @@ if TYPE_CHECKING:
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 0
+
+PRESSURE_EMA_ALPHA = 0.05
+PRESSURE_RESOLUTION_BAR = 0.1
+PRESSURE_THERMAL_DRIFT_CELSIUS = 5.0
+PRESSURE_DROP_RATE_SETTLE_SECONDS = 1800
+PRESSURE_PROBLEM_CONFIRMATION_SECONDS = 120
+PRESSURE_DROP_RATE_MIN_WINDOW_SECONDS = 1800
+PRESSURE_DROP_RATE_MINIMUM_SAMPLES = 3
 
 
 async def async_setup_entry(
@@ -66,6 +87,14 @@ async def async_setup_entry(
 
     if isinstance(coordinator, SatOpenThermMqttCoordinator):
         _async_add_entities([SatBoilerFaultSensor(coordinator, _config_entry)])
+
+    if coordinator.supports_boiler_pressure:
+        _async_add_entities(
+            [
+                SatPressureHealthSensor(coordinator, _config_entry),
+                SatBoilerTrendsSensor(coordinator, _config_entry),
+            ]
+        )
 
     if len(_config_entry.options.get(CONF_WINDOW_SENSORS, [])) > 0:
         _async_add_entities([SatWindowSensor(coordinator, _config_entry, climate)])
@@ -371,3 +400,251 @@ class SatBoilerFaultSensor(SatEntity, BinarySensorEntity):
     def _update_attrs(self) -> None:
         self._attr_is_on = self._coordinator.fault_active
         self._attr_extra_state_attributes = {"flags": self._coordinator.fault_flags}
+
+
+@dataclass(frozen=True, slots=True)
+class PressureSample:
+    timestamp: float
+    pressure: float
+    boiler_temperature: float | None
+
+
+class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
+    _attr_translation_key = "pressure_health"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry) -> None:
+        super().__init__(coordinator, config_entry)
+
+        options = {**OPTIONS_DEFAULTS, **config_entry.options}
+        self._minimum_pressure = float(options[CONF_MINIMUM_BOILER_PRESSURE])
+        self._maximum_pressure = float(options[CONF_MAXIMUM_BOILER_PRESSURE])
+        self._maximum_drop_rate = float(options[CONF_MAXIMUM_PRESSURE_DROP_RATE])
+        self._maximum_age = convert_time_str_to_seconds(options[CONF_PRESSURE_MAX_VALUE_AGE])
+
+        self._attr_unique_id = f"{config_entry.entry_id}-pressure-health"
+
+        self._last_active: bool | None = None
+        self._drop_rate_suspended_until: float | None = None
+        self._last_drop_rate: float | None = None
+        self._last_seen_pressure: float | None = None
+        self._smoothed_pressure: float | None = None
+        self._problem_first_detected: float | None = None
+        self._pressure_samples: deque[PressureSample] = deque()
+
+    @override
+    async def async_will_remove_from_hass(self) -> None:
+        ir.async_delete_issue(self.hass, DOMAIN, f"boiler_pressure_{self._config_entry.entry_id}")
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        if (
+            last_state := await self.async_get_last_state()
+        ) is not None and "last_seen_pressure_timestamp" in last_state.attributes:
+            self._last_seen_pressure = dt_util.utcnow().timestamp()
+            self._smoothed_pressure = float_value(last_state.attributes.get("smoothed_pressure"))
+
+        await super().async_added_to_hass()
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self._coordinator.boiler_pressure is not None or self._last_seen_pressure is not None
+
+    @override
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        super()._handle_coordinator_update()
+
+        issue_id = f"boiler_pressure_{self._config_entry.entry_id}"
+        if self.available and self._attr_is_on is True:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="boiler_pressure",
+                translation_placeholders={
+                    "name": self._config_entry.title,
+                    "pressure": "unknown"
+                    if self._smoothed_pressure is None
+                    else f"{self._smoothed_pressure:.1f}",
+                },
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+    @override
+    def _update_attrs(self) -> None:
+        now = dt_util.utcnow().timestamp()
+        raw_pressure = self._coordinator.boiler_pressure
+
+        active = self._coordinator.device_active
+        if self._last_active is not None and self._last_active != active:
+            self._drop_rate_suspended_until = now + PRESSURE_DROP_RATE_SETTLE_SECONDS
+            self._pressure_samples.clear()
+
+        self._last_active = active
+
+        if raw_pressure is None:
+            self._attr_is_on = self._attr_is_on is True or (
+                self._last_seen_pressure is not None
+                and self._maximum_age > 0
+                and (now - self._last_seen_pressure) > self._maximum_age
+            )
+            self._attr_extra_state_attributes = self._attributes(raw_pressure)
+            return
+
+        self._last_seen_pressure = now
+
+        if self._smoothed_pressure is None:
+            self._smoothed_pressure = raw_pressure
+        else:
+            self._smoothed_pressure = (
+                PRESSURE_EMA_ALPHA * raw_pressure
+                + (1 - PRESSURE_EMA_ALPHA) * self._smoothed_pressure
+            )
+
+        self._pressure_samples.append(
+            PressureSample(now, self._smoothed_pressure, self._coordinator.boiler_temperature)
+        )
+        window = max(self._maximum_age, 3600)
+        while now - self._pressure_samples[0].timestamp > window:
+            self._pressure_samples.popleft()
+
+        if self._drop_rate_suspended_until is not None:
+            if now < self._drop_rate_suspended_until:
+                self._last_drop_rate = None
+            else:
+                self._drop_rate_suspended_until = None
+
+        if self._drop_rate_suspended_until is None:
+            drop_rate = self._drop_rate()
+            self._last_drop_rate = None if drop_rate is None else round(drop_rate, 3)
+
+        problem = (
+            self._smoothed_pressure < self._minimum_pressure
+            or self._smoothed_pressure > self._maximum_pressure
+            or (
+                self._drop_rate_suspended_until is None
+                and self._last_drop_rate is not None
+                and self._last_drop_rate > self._maximum_drop_rate
+            )
+        )
+
+        if not problem:
+            self._problem_first_detected = None
+        elif self._problem_first_detected is None:
+            self._problem_first_detected = now
+
+        self._attr_is_on = (
+            self._problem_first_detected is not None
+            and (now - self._problem_first_detected) >= PRESSURE_PROBLEM_CONFIRMATION_SECONDS
+        )
+        self._attr_extra_state_attributes = self._attributes(raw_pressure)
+
+    def _attributes(self, pressure: float | None) -> dict[str, float | None]:
+        return {
+            "pressure": pressure,
+            "smoothed_pressure": self._smoothed_pressure,
+            "pressure_drop_rate_bar_per_hour": self._last_drop_rate,
+            "last_seen_pressure_timestamp": self._last_seen_pressure,
+        }
+
+    def _drop_rate(self) -> float | None:
+        """Return the pressure loss in bar per hour, or None when it cannot be told from noise."""
+        if len(self._pressure_samples) < PRESSURE_DROP_RATE_MINIMUM_SAMPLES:
+            return None
+
+        first, last = self._pressure_samples[0], self._pressure_samples[-1]
+        if (last.timestamp - first.timestamp) < PRESSURE_DROP_RATE_MIN_WINDOW_SECONDS:
+            return None
+
+        if (first.pressure - last.pressure) < 2 * PRESSURE_RESOLUTION_BAR:
+            return None
+
+        if (
+            first.boiler_temperature is not None
+            and last.boiler_temperature is not None
+            and (first.boiler_temperature - last.boiler_temperature)
+            > PRESSURE_THERMAL_DRIFT_CELSIUS
+        ):
+            return None
+
+        return (
+            -linear_regression(
+                [sample.timestamp for sample in self._pressure_samples],
+                [sample.pressure for sample in self._pressure_samples],
+            ).slope
+            * 3600
+        )
+
+
+class SatBoilerTrendsSensor(SatEntity, BinarySensorEntity):
+    _attr_translation_key = "boiler_trends"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry) -> None:
+        super().__init__(coordinator, config_entry)
+
+        self._attr_unique_id = f"{config_entry.entry_id}-boiler-trends"
+        self._monitor = BoilerHealthMonitor()
+
+    @override
+    async def async_will_remove_from_hass(self) -> None:
+        ir.async_delete_issue(
+            self.hass, DOMAIN, f"boiler_pressure_trend_{self._config_entry.entry_id}"
+        )
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        await self._monitor.async_load(self.hass, self._config_entry.entry_id)
+
+        await super().async_added_to_hass()
+
+    @override
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        super()._handle_coordinator_update()
+
+        issue_id = f"boiler_pressure_trend_{self._config_entry.entry_id}"
+        trend = self._monitor.trend
+        if trend.is_problem:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=(
+                    "boiler_pressure_trend" if trend.is_slow_loss else "boiler_pressure_top_ups"
+                ),
+                translation_placeholders={
+                    "name": self._config_entry.title,
+                    "top_ups": str(trend.top_ups),
+                    "loss": f"{trend.loss_bar or 0.0:.1f}",
+                },
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+    @override
+    def _update_attrs(self) -> None:
+        self._monitor.update(
+            flame_active=self._coordinator.flame_active,
+            flow_temperature=self._coordinator.boiler_temperature,
+            pressure=self._coordinator.boiler_pressure,
+            now=monotonic(),
+        )
+
+        trend = self._monitor.trend
+        self._attr_is_on = trend.is_problem
+        self._attr_extra_state_attributes = {
+            "pressure_trend_days": trend.days,
+            "pressure_top_ups": trend.top_ups,
+            "pressure_loss_bar": trend.loss_bar,
+            "pressure_slope_bar_per_day": trend.slope_bar_per_day,
+        }

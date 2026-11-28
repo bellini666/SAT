@@ -227,7 +227,11 @@
               "sample_time": "Temps d'Échantillonnage",
               "simulation": "Simulation",
               "target_temperature_step": "Pas de Température Cible",
-              "thermal_comfort": "Confort Thermique"
+              "thermal_comfort": "Confort Thermique",
+              "minimum_boiler_pressure": "Pression minimale de la chaudière",
+              "maximum_boiler_pressure": "Pression maximale de la chaudière",
+              "maximum_pressure_drop_rate": "Chute de pression maximale par heure",
+              "pressure_max_value_age": "Âge maximal de la valeur de pression"
             },
             "data_description": {
               "climate_valve_offset": "Décalage pour ajuster le degré d'ouverture de la vanne climatique.",
@@ -237,7 +241,11 @@
               "minimum_consumption": "La consommation minimale de gaz lorsque la chaudière est active.",
               "sample_time": "L'intervalle de temps minimum entre les mises à jour du régulateur PID.",
               "target_temperature_step": "Ajuster le pas de température cible pour un réglage fin des niveaux de confort.",
-              "thermal_comfort": "Activer l'utilisation de l'Indice de Simmer pour ajuster le confort thermique."
+              "thermal_comfort": "Activer l'utilisation de l'Indice de Simmer pour ajuster le confort thermique.",
+              "minimum_boiler_pressure": "Seuil de pression inférieur pour la détection de l'état (bar).",
+              "maximum_boiler_pressure": "Seuil de pression supérieur pour la détection de l'état (bar).",
+              "maximum_pressure_drop_rate": "Chute de pression maximale autorisée avant de signaler un problème (bar/h).",
+              "pressure_max_value_age": "Âge maximal d'une mesure de pression avant de signaler un problème."
             }
           }
         }

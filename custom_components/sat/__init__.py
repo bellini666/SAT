@@ -23,15 +23,21 @@ from homeassistant.helpers import (
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .boiler_health import boiler_health_store
 from .climate import SatClimate
 from .config_flow import SatFlowHandler
 from .const import (
     CONF_DEVICE,
+    CONF_MAXIMUM_BOILER_PRESSURE,
+    CONF_MAXIMUM_PRESSURE_DROP_RATE,
+    CONF_MINIMUM_BOILER_PRESSURE,
     CONF_MODE,
     CONF_NAME,
+    CONF_PRESSURE_MAX_VALUE_AGE,
     DOMAIN,
     MODE_MQTT_EMS,
     MODE_MQTT_OPENTHERM,
+    OPTIONS_DEFAULTS,
     SETUP_FAILED_ISSUE_DELAY,
 )
 from .coordinator_factory import SatDataUpdateCoordinatorFactory
@@ -54,6 +60,7 @@ PLATFORMS = [
     Platform.NUMBER,
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
+    Platform.WATER_HEATER,
 ]
 
 
@@ -150,6 +157,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: SatConfigEntry) -> None
     hass.data.get(DOMAIN, {}).pop(f"setup_failed_{entry.entry_id}", None)
     await minimum_setpoint_store(hass, entry.entry_id).async_remove()
     await flame_store(hass, entry.entry_id).async_remove()
+    await boiler_health_store(hass, entry.entry_id).async_remove()
+    for issue in ("boiler_pressure", "boiler_pressure_trend"):
+        ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
 
     mqtt_coordinators = {
         MODE_MQTT_EMS: SatEmsMqttCoordinator,
@@ -282,6 +292,15 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             for key in ("automatic_gains", "proportional", "integral", "derivative"):
                 if key in new_data and key not in new_options:
                     new_options[key] = new_data[key]
+
+        if entry.version < 14 and new_data.get(CONF_MODE) == MODE_MQTT_OPENTHERM:
+            for key in (
+                CONF_MINIMUM_BOILER_PRESSURE,
+                CONF_MAXIMUM_BOILER_PRESSURE,
+                CONF_MAXIMUM_PRESSURE_DROP_RATE,
+                CONF_PRESSURE_MAX_VALUE_AGE,
+            ):
+                new_options.setdefault(key, OPTIONS_DEFAULTS[key])
 
         hass.config_entries.async_update_entry(
             entry, version=SatFlowHandler.VERSION, data=new_data, options=new_options

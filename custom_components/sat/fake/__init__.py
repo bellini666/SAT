@@ -21,11 +21,13 @@ class SatFakeConfig:
         supports_maximum_setpoint_management: bool = False,
         supports_hot_water_setpoint_management: bool = False,
         supports_relative_modulation_management: bool = False,
+        supports_boiler_pressure: bool = False,
     ) -> None:
         self.supports_setpoint_management = supports_setpoint_management
         self.supports_maximum_setpoint_management = supports_maximum_setpoint_management
         self.supports_hot_water_setpoint_management = supports_hot_water_setpoint_management
         self.supports_relative_modulation_management = supports_relative_modulation_management
+        self.supports_boiler_pressure = supports_boiler_pressure
 
 
 class SatFakeCoordinator(SatDataUpdateCoordinator):
@@ -50,12 +52,18 @@ class SatFakeCoordinator(SatDataUpdateCoordinator):
         config_data: Mapping[str, Any],
         options: Mapping[str, Any] | None = None,
     ) -> None:
-        self.config = SatFakeConfig(supports_setpoint_management=True)
+        self.config = SatFakeConfig(
+            supports_setpoint_management=True,
+            supports_hot_water_setpoint_management=True,
+            supports_boiler_pressure=True,
+        )
 
         self._setpoint = None
         self._maximum_setpoint = None
         self._hot_water_setpoint = None
         self._boiler_temperature = None
+        self._boiler_pressure = None
+        self._hot_water_temperature = None
         self._device_state = DeviceState.OFF
         self._relative_modulation_value = 100
 
@@ -70,6 +78,26 @@ class SatFakeCoordinator(SatDataUpdateCoordinator):
     @property
     def boiler_temperature(self) -> float | None:
         return self._boiler_temperature
+
+    @override
+    @property
+    def hot_water_setpoint(self) -> float | None:
+        return self._hot_water_setpoint
+
+    @override
+    @property
+    def boiler_pressure(self) -> float | None:
+        return self._boiler_pressure
+
+    @override
+    @property
+    def hot_water_temperature(self) -> float | None:
+        return self._hot_water_temperature
+
+    @override
+    @property
+    def supports_boiler_pressure(self) -> bool:
+        return self.config.supports_boiler_pressure
 
     @override
     @property
@@ -108,6 +136,12 @@ class SatFakeCoordinator(SatDataUpdateCoordinator):
 
     async def async_set_boiler_temperature(self, value: float) -> None:
         self._boiler_temperature = value
+
+    async def async_set_boiler_pressure(self, value: float | None) -> None:
+        self._boiler_pressure = value
+
+    async def async_set_hot_water_temperature(self, value: float | None) -> None:
+        self._hot_water_temperature = value
 
     @override
     async def async_set_heater_state(self, state: DeviceState) -> None:

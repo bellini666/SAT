@@ -226,7 +226,11 @@
               "sample_time": "Abtastzeit",
               "simulation": "Simulation",
               "target_temperature_step": "Schrittweite der Zieltemperatur",
-              "thermal_comfort": "Thermischer Komfort"
+              "thermal_comfort": "Thermischer Komfort",
+              "minimum_boiler_pressure": "Minimaler Kesseldruck",
+              "maximum_boiler_pressure": "Maximaler Kesseldruck",
+              "maximum_pressure_drop_rate": "Maximaler Druckabfall pro Stunde",
+              "pressure_max_value_age": "Maximales Alter des Druckwerts"
             },
             "data_description": {
               "climate_valve_offset": "Offset zur Anpassung des Öffnungsgrads des Klimaventils.",
@@ -236,7 +240,11 @@
               "minimum_consumption": "Der minimale Gasverbrauch, wenn der Kessel aktiv ist.",
               "sample_time": "Das minimale Zeitintervall zwischen Aktualisierungen des PID-Reglers.",
               "target_temperature_step": "Die Schrittweite der Zieltemperatur zur Feinabstimmung der Komfortstufen anpassen.",
-              "thermal_comfort": "Verwendung des Simmer-Index für die Anpassung des thermischen Komforts aktivieren."
+              "thermal_comfort": "Verwendung des Simmer-Index für die Anpassung des thermischen Komforts aktivieren.",
+              "minimum_boiler_pressure": "Untere Druckgrenze für die Zustandserkennung (bar).",
+              "maximum_boiler_pressure": "Obere Druckgrenze für die Zustandserkennung (bar).",
+              "maximum_pressure_drop_rate": "Maximal zulässiger Druckabfall, bevor der Druck als auffällig gemeldet wird (bar/h).",
+              "pressure_max_value_age": "Maximales Alter eines Druckmesswerts, bevor der Druck als auffällig gemeldet wird."
             }
           }
         }
