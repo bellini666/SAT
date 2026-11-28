@@ -105,6 +105,7 @@ class PWM:
         self._last_duty_cycle_percentage: float | None = None
         self._waiting_for_flame_on: bool = False
         self._flame_on_at: float | None = None
+        self._floor_observed: bool = False
         self._restored_switched_at: float | None = None
 
     def restore(self, state: State) -> None:
@@ -204,9 +205,6 @@ class PWM:
         ]
 
         elapsed = monotonic() - self._last_update
-        self._duty_cycle = self._calculate_duty_cycle(
-            requested_setpoint, self._last_boiler_temperature, boiler
-        )
 
         # Hot water heats the flow far past what the radiators see
         heating_burn = flame.is_active and not boiler.hot_water_active
@@ -226,10 +224,16 @@ class PWM:
                 )
             else:
                 self._last_boiler_temperature = boiler.flow_temperature
+                self._floor_observed = True
                 _LOGGER.debug("Updated last boiler temperature to %.1f°C", boiler.flow_temperature)
         elif self._status == PWMStatus.ON and self._flame_on_at is not None:
             self._flame_on_at = None
+            self._floor_observed = False
             _LOGGER.info("The heating burn stopped, the next one restarts the warm-up window.")
+
+        self._duty_cycle = self._calculate_duty_cycle(
+            requested_setpoint, self._last_boiler_temperature, boiler
+        )
 
         # Control the adjusted setpoint
         if (
@@ -324,6 +328,7 @@ class PWM:
             self._last_update = monotonic()
             self._waiting_for_flame_on = not heating_burn
             self._flame_on_at = monotonic() if heating_burn else None
+            self._floor_observed = False
             if not boiler.hot_water_active:
                 self._last_boiler_temperature = boiler.flow_temperature
             _LOGGER.info(
@@ -476,6 +481,11 @@ class PWM:
     def boiler_temperature(self) -> float | None:
         """The learned boiler temperature used for the duty cycle."""
         return self._last_boiler_temperature
+
+    @property
+    def floor_observed(self) -> bool:
+        """Whether a settled heating burn of the current ON phase set the boiler temperature."""
+        return self._floor_observed and self._status == PWMStatus.ON
 
     @property
     def cycle_starts(self) -> list[float]:

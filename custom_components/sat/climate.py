@@ -1435,6 +1435,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                     and not self._force_pulse_width_modulation
                     and self._dynamic_minimum_setpoint
                     and self._minimum_setpoint_version != DYNAMIC_MINIMUM_SETPOINT_VERSION_1
+                    and self.pwm.floor_observed
                     and self.pwm.duty_cycle is not None
                     and self.pwm.duty_cycle[1] == 0
                     and self._target_temperature_changed_at is not None
