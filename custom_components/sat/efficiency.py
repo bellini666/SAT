@@ -8,6 +8,7 @@ from statistics import median
 from typing import TYPE_CHECKING
 
 from homeassistant.components import sensor
+from homeassistant.components.recorder import DOMAIN as RECORDER_DOMAIN
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import (
     StatisticsRow,
@@ -28,8 +29,6 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from homeassistant.core import HomeAssistant
-
-RECORDER_DOMAIN = "recorder"
 
 HISTORY_DAYS = 800
 REFRESH_INTERVAL = timedelta(hours=24)

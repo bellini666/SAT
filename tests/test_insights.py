@@ -375,3 +375,13 @@ async def test_the_wind_of_samples_recorded_without_it_is_filled_in_from_statist
     await climate._async_backfill_curve_advisor_wind(datetime.now(tz=UTC))
 
     assert climate.curve_advisor.first_timestamp_without_wind is None
+
+
+async def test_the_control_loop_feeds_the_advisor(hass: HomeAssistant) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    await heat_steadily(climate, entry.runtime_data.coordinator)
+
+    await climate.async_control_heating_loop()
+
+    assert climate.curve_advisor.advice.sample_count == 1

@@ -360,6 +360,7 @@ class SatWindSpeedSensor(SatClimateEntity, SensorEntity):
 
 class SatImpliedCurveCoefficientSensor(SatClimateEntity, SensorEntity, RestoreEntity):
     _attr_translation_key = "implied_curve_coefficient"
+    _unrecorded_attributes = frozenset({"last_measured_at"})
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_state_class = SensorStateClass.MEASUREMENT
 

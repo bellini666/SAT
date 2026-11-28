@@ -47,7 +47,7 @@ MINIMUM_COEFFICIENT = 0.1
 MAXIMUM_COEFFICIENT = 12.0
 
 STORAGE_VERSION = 1
-STORAGE_SAVE_INTERVAL_SECONDS = 300.0
+STORAGE_SAVE_INTERVAL_SECONDS = 900.0
 
 
 def curve_advisor_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:

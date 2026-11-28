@@ -8,6 +8,7 @@ from statistics import mean
 from typing import TYPE_CHECKING
 
 from homeassistant.components import sensor, weather
+from homeassistant.components.recorder import DOMAIN as RECORDER_DOMAIN
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import StatisticsRow, statistics_during_period
 from homeassistant.const import (
@@ -27,8 +28,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from homeassistant.core import HomeAssistant, State
-
-RECORDER_DOMAIN = "recorder"
 
 WIND_SMOOTHING_WINDOW_SECONDS = 3600.0
 WIND_HISTORY_INTERVAL_SECONDS = 3600.0

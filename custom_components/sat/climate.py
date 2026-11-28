@@ -1349,7 +1349,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
     def _record_curve_advice_sample(self, now: float) -> None:
         """Feed the heating curve advisor while the boiler heats on the request of this climate."""
-        if self._coordinator.flame_active:
+        if self._coordinator.flame_active and not self._coordinator.hot_water_active:
             self._flame_last_active = monotonic()
 
         if self.hvac_mode != HVACMode.HEAT or not self.valves_open:
