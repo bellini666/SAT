@@ -37,7 +37,7 @@ from tests.const import DEFAULT_USER_DATA
 
 if TYPE_CHECKING:
     from freezegun.api import FrozenDateTimeFactory
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import HomeAssistant, State
     from pytest_homeassistant.typing import MqttMockHAClient
 
 COMMAND_TOPIC = "OTGW/set/otgw/command"
@@ -45,6 +45,13 @@ STORAGE_KEY = "sat_open_therm_mqtt_coordinator_otgw"
 AVAILABILITY_TOPIC = "OTGW/value/otgw"
 
 pytestmark = pytest.mark.usefixtures("instant_mqtt_command_delay")
+
+
+def get_state(hass: HomeAssistant, entity_id: str) -> State:
+    state = hass.states.get(entity_id)
+    assert state is not None
+
+    return state
 
 
 def commands(mqtt_mock: MqttMockHAClient) -> list[str]:
@@ -760,4 +767,31 @@ async def test_control_commands_use_one_decimal(
     await coordinator.async_set_control_thermostat_setpoint(20.5000001)
 
     assert {"CS=56.6", "SW=50.0", "SH=65.0", "TC=20.5"} <= set(commands(mqtt_mock))
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_boiler_pressure_and_hot_water_follow_the_gateway(
+    hass: HomeAssistant, mqtt_mock: MqttMockHAClient, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await setup_heating(hass, mqtt_mock)
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.supports_boiler_pressure
+
+    async_fire_mqtt_message(hass, "OTGW/value/otgw/CHPressure", "1.7")
+    async_fire_mqtt_message(hass, "OTGW/value/otgw/Tdhw", "48.5")
+    async_fire_mqtt_message(hass, "OTGW/value/otgw/TdhwSet", "52.0")
+    async_fire_mqtt_message(hass, "OTGW/value/otgw/TdhwSetUBTdhwSetLB_value_lb", "35")
+    async_fire_mqtt_message(hass, "OTGW/value/otgw/TdhwSetUBTdhwSetLB_value_hb", "65")
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=6))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert coordinator.boiler_pressure == 1.7
+    assert get_state(hass, "sensor.mock_title_boiler_pressure").state == "1.7"
+    water_heater = get_state(hass, "water_heater.mock_title_hot_water")
+    assert water_heater.attributes["temperature"] == 52.0
+    assert water_heater.attributes["current_temperature"] == 48.5
+    assert water_heater.attributes["min_temp"] == 35
+    assert water_heater.attributes["max_temp"] == 65
     assert await hass.config_entries.async_unload(entry.entry_id)

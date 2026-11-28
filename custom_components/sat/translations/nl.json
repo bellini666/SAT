@@ -227,7 +227,11 @@
               "sample_time": "Sampletijd",
               "simulation": "Simulatie",
               "target_temperature_step": "Stap van Doeltemperatuur",
-              "thermal_comfort": "Thermisch Comfort"
+              "thermal_comfort": "Thermisch Comfort",
+              "minimum_boiler_pressure": "Minimale keteldruk",
+              "maximum_boiler_pressure": "Maximale keteldruk",
+              "maximum_pressure_drop_rate": "Maximale drukdaling per uur",
+              "pressure_max_value_age": "Maximale leeftijd van de drukwaarde"
             },
             "data_description": {
               "climate_valve_offset": "Offset om de openingsgraad van de klimaatklep aan te passen.",
@@ -237,7 +241,11 @@
               "minimum_consumption": "Het minimale gasverbruik wanneer de ketel actief is.",
               "sample_time": "Het minimale tijdsinterval tussen updates aan de PID-regelaar.",
               "target_temperature_step": "De stap van de doeltemperatuur aanpassen voor fijnafstemming van comfortniveaus.",
-              "thermal_comfort": "Gebruik van de Simmer Index voor aanpassing van thermisch comfort inschakelen."
+              "thermal_comfort": "Gebruik van de Simmer Index voor aanpassing van thermisch comfort inschakelen.",
+              "minimum_boiler_pressure": "Ondergrens van de druk voor de gezondheidscontrole (bar).",
+              "maximum_boiler_pressure": "Bovengrens van de druk voor de gezondheidscontrole (bar).",
+              "maximum_pressure_drop_rate": "Maximaal toegestane drukdaling voordat de druk als ongezond wordt gemarkeerd (bar/u).",
+              "pressure_max_value_age": "Maximale leeftijd van een drukmeting voordat de druk als ongezond wordt gemarkeerd."
             }
           }
         }

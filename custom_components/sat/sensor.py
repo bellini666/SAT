@@ -7,6 +7,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.const import (
     EntityCategory,
     UnitOfPower,
+    UnitOfPressure,
     UnitOfTemperature,
     UnitOfVolumeFlowRate,
 )
@@ -73,6 +74,9 @@ async def async_setup_entry(
             and float(_config_entry.options.get(CONF_MAXIMUM_CONSUMPTION) or 0) > 0
         ):
             _async_add_entities([SatCurrentConsumptionSensor(coordinator, _config_entry)])
+
+    if coordinator.supports_boiler_pressure:
+        _async_add_entities([SatBoilerPressureSensor(coordinator, _config_entry)])
 
 
 class SatCurrentPowerSensor(SatEntity, SensorEntity):
@@ -260,3 +264,24 @@ class SatBoilerFaultCodeSensor(SatEntity, SensorEntity):
     @property
     def available(self) -> bool:
         return self._coordinator.fault_code is not None
+
+
+class SatBoilerPressureSensor(SatEntity, SensorEntity):
+    _attr_translation_key = "boiler_pressure"
+    _attr_device_class = SensorDeviceClass.PRESSURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfPressure.BAR
+
+    def __init__(self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry) -> None:
+        super().__init__(coordinator, config_entry)
+
+        self._attr_unique_id = f"{config_entry.entry_id}-boiler-pressure"
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self._coordinator.boiler_pressure is not None
+
+    @override
+    def _update_attrs(self) -> None:
+        self._attr_native_value = self._coordinator.boiler_pressure
