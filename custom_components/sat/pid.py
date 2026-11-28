@@ -153,6 +153,14 @@ class PID:
             heating_curve_value if heating_curve_value is not None else 0.0
         )
 
+    def reset_derivative(self, error: Error) -> None:
+        """Drop the derivative samples without touching the integral."""
+        self._last_derivative_time = monotonic()
+        self._raw_derivative = 0.0
+
+        self._last_error = error.value
+        self._previous_error = error.value
+
     def update_integral(
         self, error: Error, heating_curve_value: float, *, force: bool = False
     ) -> None:
