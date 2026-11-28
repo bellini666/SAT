@@ -118,5 +118,6 @@ async def test_diagnostics_report_the_heating_curve_insights(
     assert diagnostics["curve_advisor"]["implied_coefficient"] is None
     assert diagnostics["wind_sensitivity"]["day_count"] == 0
     assert diagnostics["seasonal_curve"]["curve_mismatch"] is False
+    assert diagnostics["efficiency"]["change_percentage"] is None
     assert diagnostics["climate"]["wind"] is None
     assert await hass.config_entries.async_unload(entry.entry_id)

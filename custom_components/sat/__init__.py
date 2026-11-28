@@ -28,6 +28,7 @@ from .climate import SatClimate
 from .config_flow import SatFlowHandler
 from .const import (
     CONF_DEVICE,
+    CONF_GAS_METER_ENTITY_ID,
     CONF_MAXIMUM_BOILER_PRESSURE,
     CONF_MAXIMUM_PRESSURE_DROP_RATE,
     CONF_MINIMUM_BOILER_PRESSURE,
@@ -309,6 +310,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         if entry.version < 15:
             new_options.setdefault(CONF_WIND_SENSOR_ENTITY_ID, None)
+            new_options.setdefault(CONF_GAS_METER_ENTITY_ID, None)
 
         hass.config_entries.async_update_entry(
             entry, version=SatFlowHandler.VERSION, data=new_data, options=new_options

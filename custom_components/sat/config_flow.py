@@ -52,6 +52,7 @@ from .const import (
     CONF_DYNAMIC_MINIMUM_SETPOINT,
     CONF_DYNAMIC_MINIMUM_SETPOINT_VERSION,
     CONF_FORCE_PULSE_WIDTH_MODULATION,
+    CONF_GAS_METER_ENTITY_ID,
     CONF_HEATING_CURVE_COEFFICIENT,
     CONF_HEATING_MODE,
     CONF_HEATING_SYSTEM,
@@ -1094,7 +1095,9 @@ class SatOptionsFlowHandler(OptionsFlowWithReload):
             ):
                 errors["base"] = "calibration_timeout"
             else:
-                return await self.update_options({CONF_WIND_SENSOR_ENTITY_ID: None} | _user_input)
+                return await self.update_options(
+                    {CONF_WIND_SENSOR_ENTITY_ID: None, CONF_GAS_METER_ENTITY_ID: None} | _user_input
+                )
 
         options = await self.get_options()
 
@@ -1253,6 +1256,12 @@ class SatOptionsFlowHandler(OptionsFlowWithReload):
         ] = selector.EntitySelector(
             selector.EntitySelectorConfig(domain=[sensor.DOMAIN, weather.DOMAIN])
         )
+        schema[
+            vol.Optional(
+                CONF_GAS_METER_ENTITY_ID,
+                description={"suggested_value": options.get(CONF_GAS_METER_ENTITY_ID)},
+            )
+        ] = selector.EntitySelector(selector.EntitySelectorConfig(domain=sensor.DOMAIN))
 
         schema[vol.Required("advanced")] = section(vol.Schema(advanced), {"collapsed": True})
 

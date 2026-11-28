@@ -49,6 +49,10 @@ async def async_get_config_entry_diagnostics(
             **asdict(climate.seasonal_curve.fit),
             "curve_mismatch": climate.seasonal_curve.fit.is_mismatch,
         },
+        "efficiency": {
+            **asdict(climate.efficiency.report),
+            "change_percentage": climate.efficiency.report.change_percentage,
+        },
         "coordinator": {
             "device_type": coordinator.device_type,
             "device_status": coordinator.device_status,

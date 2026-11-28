@@ -79,6 +79,7 @@ async def async_setup_entry(
             SatWindSpeedSensor(coordinator, _config_entry, climate),
             SatImpliedCurveCoefficientSensor(coordinator, _config_entry, climate),
             SatSeasonalCurveCoefficientSensor(coordinator, _config_entry, climate),
+            SatHeatingEfficiencySensor(coordinator, _config_entry, climate),
             SatHeatingCurveRecommendationSensor(coordinator, _config_entry, climate),
         ]
     )
@@ -443,6 +444,43 @@ class SatSeasonalCurveCoefficientSensor(SatClimateEntity, SensorEntity):
                 }
                 for item in fit.bins
             ],
+        }
+
+
+class SatHeatingEfficiencySensor(SatClimateEntity, SensorEntity):
+    _attr_translation_key = "heating_efficiency"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry, climate: SatClimate
+    ) -> None:
+        super().__init__(coordinator, config_entry, climate)
+
+        self._attr_unique_id = f"{config_entry.entry_id}-heating-efficiency"
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self.climate_added
+
+    @override
+    def _update_attrs(self) -> None:
+        if not self.available:
+            return
+
+        report = self._climate.efficiency.report
+        current, previous = report.current, report.previous
+
+        self._attr_native_value = current.gas_per_degree_day if current is not None else None
+        self._attr_native_unit_of_measurement = (
+            f"{report.unit}/°Cd" if report.unit is not None else None
+        )
+        self._attr_extra_state_attributes = {
+            "days": current.days if current is not None else None,
+            "degree_days": current.degree_days if current is not None else None,
+            "baseload_per_day": current.baseload if current is not None else None,
+            "previous_year": previous.gas_per_degree_day if previous is not None else None,
+            "change_percentage": report.change_percentage,
         }
 
 

@@ -67,6 +67,7 @@ from .const import (
     CONF_DYNAMIC_MINIMUM_SETPOINT,
     CONF_DYNAMIC_MINIMUM_SETPOINT_VERSION,
     CONF_FORCE_PULSE_WIDTH_MODULATION,
+    CONF_GAS_METER_ENTITY_ID,
     CONF_HEATING_MODE,
     CONF_HEATING_SYSTEM,
     CONF_HUMIDITY_SENSOR_ENTITY_ID,
@@ -109,6 +110,7 @@ from .curve_advisor import (
     HeatingCurveAdviceSample,
     HeatingCurveAdvisor,
 )
+from .efficiency import EfficiencyMonitor
 from .entity import SatEntity
 from .errors import Error, Errors
 from .helpers import convert_time_str_to_seconds, float_value, is_state_stale, state_age_seconds
@@ -349,6 +351,11 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self.curve_advisor = HeatingCurveAdvisor(self.heating_curve.coefficient)
         self.wind_sensitivity = WindSensitivityMonitor()
         self.seasonal_curve = SeasonalCurveMonitor(config_entry.entry_id)
+        self.efficiency = EfficiencyMonitor(
+            config_entry.entry_id,
+            config_options.get(CONF_GAS_METER_ENTITY_ID),
+            self.outside_sensor_entities,
+        )
         self._error_history = ErrorHistory()
         self._wind = WindMonitor(
             config_options.get(CONF_WIND_SENSOR_ENTITY_ID),
@@ -391,6 +398,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         await self.curve_advisor.async_added_to_hass(self.hass, self._config_entry.entry_id, time())
         await self.wind_sensitivity.async_added_to_hass(self.hass, self._config_entry.entry_id)
         self.async_on_remove(self.seasonal_curve.async_start(self.hass))
+        self.async_on_remove(self.efficiency.async_start(self.hass))
         self.async_on_remove(
             async_call_later(
                 self.hass,

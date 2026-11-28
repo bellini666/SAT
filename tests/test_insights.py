@@ -249,9 +249,10 @@ async def test_measurement_sensors_reach_long_term_statistics(hass: HomeAssistan
         assert entity is not None
         assert entity.capabilities == {"state_class": "measurement"}
 
-    entity = registry.async_get(entity_id_of(hass, entry, "seasonal-curve-coefficient"))
-    assert entity is not None
-    assert "state_class" not in (entity.capabilities or {})
+    for suffix in ("seasonal-curve-coefficient", "heating-efficiency"):
+        entity = registry.async_get(entity_id_of(hass, entry, suffix))
+        assert entity is not None
+        assert "state_class" not in (entity.capabilities or {})
 
     assert await hass.config_entries.async_unload(entry.entry_id)
 

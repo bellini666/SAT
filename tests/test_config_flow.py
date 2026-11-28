@@ -675,7 +675,7 @@ async def test_simulators_with_different_names_can_both_be_set_up(hass: HomeAssi
     assert await hass.config_entries.async_unload(first.entry_id)
 
 
-async def test_options_pick_and_clear_the_wind_sensor(hass: HomeAssistant) -> None:
+async def test_options_pick_and_clear_the_gas_meter_and_wind_sensor(hass: HomeAssistant) -> None:
     entry = MockConfigEntry(domain=DOMAIN, data=DEFAULT_USER_DATA)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -703,11 +703,12 @@ async def test_options_pick_and_clear_the_wind_sensor(hass: HomeAssistant) -> No
         (
             {
                 **settings,
+                "gas_meter_entity_id": "sensor.energy_meter_gas_consumed",
                 "wind_sensor_entity_id": "weather.home",
             },
-            "weather.home",
+            ("sensor.energy_meter_gas_consumed", "weather.home"),
         ),
-        (settings, None),
+        (settings, (None, None)),
     ):
         result = await hass.config_entries.options.async_init(entry.entry_id)
         result = await hass.config_entries.options.async_configure(
@@ -717,6 +718,8 @@ async def test_options_pick_and_clear_the_wind_sensor(hass: HomeAssistant) -> No
         await hass.async_block_till_done()
 
         assert result["type"] == "create_entry"
-        assert entry.options["wind_sensor_entity_id"] == expected
+        assert (entry.options["gas_meter_entity_id"], entry.options["wind_sensor_entity_id"]) == (
+            expected
+        )
 
     assert await hass.config_entries.async_unload(entry.entry_id)
