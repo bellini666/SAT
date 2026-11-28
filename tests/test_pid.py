@@ -159,11 +159,36 @@ def test_a_reset_keeps_the_measurement_history(freezer: FrozenDateTimeFactory) -
     assert pid.raw_derivative == pytest.approx(-1.2 / 3600, abs=1e-4)
 
 
-def test_switching_the_error_entity_drops_the_derivative(freezer: FrozenDateTimeFactory) -> None:
+def test_alternating_error_entities_keep_their_own_slope(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(kd=1.0)
+
+    for index in range(30):
+        freezer.tick(timedelta(seconds=60))
+        rising = 19.0 + 1.2 * (index + 1) / 60
+        if index % 2:
+            pid.update(Error("sensor.flat", 6.0, 15.0), heating_curve_value=40.0)
+        else:
+            pid.update(
+                Error("sensor.rising", round(TARGET - rising, 3), rising), heating_curve_value=40.0
+            )
+
+    for index in range(30, 40):
+        freezer.tick(timedelta(seconds=60))
+        rising = 19.0 + 1.2 * (index + 1) / 60
+        pid.update(
+            Error("sensor.rising", round(TARGET - rising, 3), rising), heating_curve_value=40.0
+        )
+
+    assert pid.raw_derivative == pytest.approx(-1.2 / 3600, abs=1e-4)
+
+
+def test_an_entity_without_history_decays_the_derivative(freezer: FrozenDateTimeFactory) -> None:
     pid = create_pid(kd=1.0)
     ramp(pid, freezer, 19.0, 1.2, 1800)
+    before = pid.raw_derivative
 
-    freezer.tick(timedelta(seconds=60))
-    pid.update(Error("sensor.other", 1.0, 20.0), heating_curve_value=40.0)
+    for _ in range(3):
+        freezer.tick(timedelta(seconds=60))
+        pid.update(Error("sensor.other", 1.0, 20.0), heating_curve_value=40.0)
 
-    assert pid.raw_derivative == 0.0
+    assert abs(pid.raw_derivative) < abs(before)
