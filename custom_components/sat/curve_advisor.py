@@ -142,7 +142,6 @@ class HeatingCurveAdvisor:
     def __init__(self, coefficient: float) -> None:
         self._coefficient = coefficient
         self._store: Store[dict[str, Any]] | None = None
-        self._saved_at: float | None = None
         self._coefficient_changed_at: float | None = None
         self._advice: HeatingCurveAdvice | None = None
         self._samples: deque[HeatingCurveAdviceSample] = deque()
@@ -180,7 +179,8 @@ class HeatingCurveAdvisor:
         self._samples.append(sample)
         self._prune(sample.timestamp)
         self._advice = None
-        self._schedule_save(sample.timestamp)
+        if self._store is not None:
+            self._store.async_delay_save(self._data_to_save, STORAGE_SAVE_INTERVAL_SECONDS)
 
     def _settling(self, now: float) -> bool:
         return (
@@ -235,15 +235,10 @@ class HeatingCurveAdvisor:
         while self._samples and self._samples[0].timestamp < now - RECOMMENDATION_WINDOW_SECONDS:
             self._samples.popleft()
 
-    def _schedule_save(self, now: float) -> None:
-        if self._store is None:
-            return
-
-        if self._saved_at is not None and now - self._saved_at < STORAGE_SAVE_INTERVAL_SECONDS:
-            return
-
-        self._saved_at = now
-        self._store.async_delay_save(self._data_to_save)
+    async def async_will_remove_from_hass(self) -> None:
+        """Write the samples recorded since the last save."""
+        if self._store is not None:
+            await self._store.async_save(self._data_to_save())
 
     def _data_to_save(self) -> dict[str, Any]:
         return {

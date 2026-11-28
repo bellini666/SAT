@@ -11,7 +11,11 @@ from homeassistant.components.climate import HVACMode
 from homeassistant.core import State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
-from pytest_homeassistant.common import MockConfigEntry, mock_restore_cache
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    mock_restore_cache,
+)
 
 from custom_components.sat.climate import SatClimate
 from custom_components.sat.const import (
@@ -112,6 +116,23 @@ async def test_steady_heating_records_a_sample_and_implies_a_coefficient(
         climate.heating_curve.coefficient + 4 * climate.pid.output / shape, abs=0.01
     )
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_unloading_saves_every_recorded_sample(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    now = await heat_steadily(climate, entry.runtime_data.coordinator)
+
+    climate._record_curve_advice_sample(now)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    climate._record_curve_advice_sample(now + 60.0)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert len(hass_storage[f"{DOMAIN}.{entry.entry_id}.curve_advisor"]["data"]["samples"]) == 2
 
 
 async def room_has_not_held_its_target(

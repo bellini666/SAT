@@ -503,6 +503,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             self._sensor_stale_unsub = None
 
         self._async_update_missing_input_issues(inside=False, outside=False)
+        await self.curve_advisor.async_will_remove_from_hass()
 
         if self._window_sensor_handle is not None:
             self._window_sensor_handle.cancel()
