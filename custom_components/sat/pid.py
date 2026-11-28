@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -8,7 +9,7 @@ from .const import (
     DEADBAND,
     HEATING_SYSTEM_UNDERFLOOR,
 )
-from .helpers import seconds_since
+from .helpers import clamp, float_value, seconds_since
 
 if TYPE_CHECKING:
     from homeassistant.core import State
@@ -20,6 +21,14 @@ _LOGGER = logging.getLogger(__name__)
 AUTOMATIC_GAINS_VERSION_1 = 1
 AUTOMATIC_GAINS_VERSION_2 = 2
 AUTOMATIC_GAINS_VERSION_3 = 3
+
+DERIVATIVE_CAP = 10.0 / 3600.0
+DERIVATIVE_MINIMUM_SAMPLES = 3
+DERIVATIVE_MINIMUM_SPAN_RATIO = 0.5
+DERIVATIVE_DEFAULT_SENSOR_STEP = 0.1
+DERIVATIVE_WINDOW_MINIMUM_SECONDS = 900
+DERIVATIVE_WINDOW_MAXIMUM_SECONDS = 1800
+DERIVATIVE_WINDOW_SECONDS_PER_DEGREE = 12000
 
 
 class PID:
@@ -80,8 +89,11 @@ class PID:
 
         self._time_elapsed: float = 0.0
         self._last_updated: float = now
-        self._last_derivative_time: float | None = now
         self._last_interval_updated: float = now
+
+        self._samples: deque[tuple[float, float]] = deque()
+        self._sample_entity_id: str | None = None
+        self._sensor_step: float | None = None
 
         self._last_error: float = 0.0
         self._previous_error: float = 0.0
@@ -99,20 +111,8 @@ class PID:
         """
         time_elapsed = seconds_since(self._last_updated)
 
-        # If nothing changed, skip, but keep decaying the derivative inside the deadband
         if error.value == self._last_error:
-            if not self.derivative_enabled and (
-                self._sample_time_limit is None
-                or self._last_derivative_time is None
-                or seconds_since(self._last_derivative_time) >= self._sample_time_limit
-            ):
-                self.update_derivative(error)
-            elif step := abs(self._last_error - self._previous_error):
-                # Sensors report on change, so the error can't be moving faster than its last step
-                # over the time since that step
-                limit = step / max(seconds_since(self._last_updated), 1.0)
-                self._raw_derivative = max(-limit, min(limit, self._raw_derivative))
-
+            self.update_derivative(error)
             return
 
         # Enforce minimum sample time if configured
@@ -140,7 +140,6 @@ class PID:
         now = monotonic()
 
         self._last_updated = now
-        self._last_derivative_time = now
         self._last_interval_updated = now
 
         self._integral = 0.0
@@ -174,9 +173,8 @@ class PID:
         if abs(self.last_error) > self._deadband >= abs(error.value):
             self._last_interval_updated = monotonic()
 
-        # Ensure the integral term is enabled
+        # Hold the integral outside the deadband so a short excursion keeps the learned bias
         if abs(error.value) > self._deadband:
-            self._integral = 0.0
             return
 
         # Check the time limit for updating the integral term
@@ -195,59 +193,85 @@ class PID:
         self._last_interval_updated = monotonic()
 
     def update_derivative(self, error: Error, alpha1: float = 0.8, alpha2: float = 0.6) -> None:
-        """Update the derivative term of the PID controller based on the latest error.
+        """Update the derivative term from the slope of the measured temperature.
 
-        The derivative term is calculated as the slope between the previous and current
-        error values over time, then filtered twice using low-pass filters with
-        parameters `alpha1` and `alpha2`.
+        The slope is a least-squares fit over a window sized to the sensor resolution, so
+        target changes do not move it. It is capped, then filtered twice using low-pass
+        filters with parameters `alpha1` and `alpha2`.
 
-        :param error:  The error value for the current iteration.
+        :param error:  The error of the current iteration, carrying the measured temperature.
         :param alpha1: First low-pass filter parameter (0..1).
         :param alpha2: Second low-pass filter parameter (0..1).
         """
+        if error.current is None:
+            return
+
         now = monotonic()
-        if self._last_derivative_time is None:
-            self._last_derivative_time = now
-            return
+        if self._sample_entity_id != error.entity_id:
+            self._samples.clear()
+            self._sensor_step = None
+            self._raw_derivative = 0.0
+            self._sample_entity_id = error.entity_id
 
-        time_diff = now - self._last_derivative_time
-        if time_diff <= 0:
-            return
+        if self._samples:
+            if now - self._samples[-1][0] < (self._sample_time_limit or 1):
+                return
 
-        # Inside the deadband the error counts as zero, so the filters decay the derivative
+            if step := round(abs(error.current - self._samples[-1][1]), 3):
+                self._sensor_step = (
+                    step if self._sensor_step is None else min(self._sensor_step, step)
+                )
+
+        self._samples.append((now, error.current))
+        while now - self._samples[0][0] > DERIVATIVE_WINDOW_MAXIMUM_SECONDS:
+            self._samples.popleft()
+
+        # Inside the deadband the target is zero, so the filters decay the derivative
         # toward zero without a step
-        derivative = (
-            (error.value - self._last_error) / time_diff if self.derivative_enabled else 0.0
-        )
+        target = 0.0
+        if self.derivative_enabled:
+            window = clamp(
+                (self._sensor_step or DERIVATIVE_DEFAULT_SENSOR_STEP)
+                * DERIVATIVE_WINDOW_SECONDS_PER_DEGREE,
+                DERIVATIVE_WINDOW_MINIMUM_SECONDS,
+                DERIVATIVE_WINDOW_MAXIMUM_SECONDS,
+            )
+            samples = [sample for sample in self._samples if now - sample[0] <= window]
+            if (
+                len(samples) < DERIVATIVE_MINIMUM_SAMPLES
+                or now - samples[0][0] < DERIVATIVE_MINIMUM_SPAN_RATIO * window
+            ):
+                return
 
-        # First low-pass filter
-        filtered_derivative = alpha1 * derivative + (1 - alpha1) * self._raw_derivative
+            mean_time = sum(time for time, _ in samples) / len(samples)
+            mean_temperature = sum(temperature for _, temperature in samples) / len(samples)
+            variance = sum((time - mean_time) ** 2 for time, _ in samples)
+            covariance = sum(
+                (time - mean_time) * (temperature - mean_temperature)
+                for time, temperature in samples
+            )
 
-        # Second low-pass filter
+            target = clamp(-covariance / variance, -DERIVATIVE_CAP, DERIVATIVE_CAP)
+
+        filtered_derivative = alpha1 * target + (1 - alpha1) * self._raw_derivative
         self._raw_derivative = alpha2 * filtered_derivative + (1 - alpha2) * self._raw_derivative
-
-        # Update derivative timestamp
-        self._last_derivative_time = now
 
     def restore(self, state: State) -> None:
         """Restore the PID controller from a saved state."""
-        if (last_error := state.attributes.get("error")) is not None:
-            self._last_error = float(last_error)
-            self._previous_error = float(last_error)
+        if (last_error := float_value(state.attributes.get("error"))) is not None:
+            self._last_error = last_error
+            self._previous_error = last_error
 
-        if (last_integral := state.attributes.get("integral")) is not None:
-            self._integral = float(last_integral)
+        if (last_integral := float_value(state.attributes.get("integral"))) is not None:
+            self._integral = last_integral
 
-        if (last_heating_curve := state.attributes.get("heating_curve")) is not None:
-            self._last_heating_curve_value = float(last_heating_curve)
+        if (last_heating_curve := float_value(state.attributes.get("heating_curve"))) is not None:
+            self._last_heating_curve_value = last_heating_curve
 
         # After restore, reset timing anchors "now"
         now = monotonic()
         self._last_updated = now
         self._last_interval_updated = now
-
-        # The restored error and slope are from before the downtime, so the slope starts after it
-        self._last_derivative_time = None
 
     def _get_aggression_value(self) -> float:
         if self._version == AUTOMATIC_GAINS_VERSION_1:
@@ -354,7 +378,7 @@ class PID:
     @property
     def raw_derivative(self) -> float:
         """Return the raw derivative value."""
-        return round(self._raw_derivative, 3)
+        return round(self._raw_derivative, 6)
 
     @property
     def output(self) -> float:

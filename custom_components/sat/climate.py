@@ -790,7 +790,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
     @property
     def errors(self) -> Errors:
-        errors = Errors([Error(self.entity_id, self.error)])
+        errors = Errors([Error(self.entity_id, self.error, self.native_current_temperature)])
         if self._heating_mode == HEATING_MODE_ECO:
             return errors
 

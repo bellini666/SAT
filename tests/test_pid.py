@@ -3,6 +3,7 @@
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+import pytest
 from homeassistant.core import State
 
 from custom_components.sat.const import HEATING_SYSTEM_RADIATORS
@@ -13,6 +14,8 @@ if TYPE_CHECKING:
     from freezegun.api import FrozenDateTimeFactory
 
 SENSOR = "sensor.test_inside_sensor"
+TARGET = 21.0
+CAP = 10.0 / 3600.0
 
 
 def create_pid(kp: float = 0.0, ki: float = 0.0, kd: float = 0.0) -> PID:
@@ -27,79 +30,140 @@ def create_pid(kp: float = 0.0, ki: float = 0.0, kd: float = 0.0) -> PID:
     )
 
 
-def step(pid: PID, freezer: FrozenDateTimeFactory, error: float) -> None:
-    freezer.tick(timedelta(seconds=30))
-    pid.update(Error(SENSOR, error), heating_curve_value=40.0)
+def step(
+    pid: PID,
+    freezer: FrozenDateTimeFactory,
+    error: float,
+    seconds: float = 60.0,
+    target: float = TARGET,
+) -> None:
+    freezer.tick(timedelta(seconds=seconds))
+    pid.update(Error(SENSOR, error, target - error), heating_curve_value=40.0)
+
+
+def ramp(
+    pid: PID, freezer: FrozenDateTimeFactory, start: float, per_hour: float, seconds: int
+) -> None:
+    for index in range(seconds // 60):
+        current = start + per_hour * (index + 1) / 60
+        step(pid, freezer, round(TARGET - current, 3))
+
+
+def test_derivative_is_the_slope_of_the_measurement(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(kd=1.0)
+
+    ramp(pid, freezer, 19.0, 1.2, 1800)
+
+    assert pid.raw_derivative == pytest.approx(-1.2 / 3600, abs=2e-5)
+
+
+def test_changing_the_target_does_not_change_the_derivative(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(kd=1.0)
+    ramp(pid, freezer, 19.0, 1.2, 1800)
+    before = pid.raw_derivative
+
+    step(pid, freezer, round(24.0 - 19.62, 3), target=24.0)
+
+    assert pid.raw_derivative == pytest.approx(before, abs=1e-5)
+
+
+def test_the_derivative_is_capped_at_ten_degrees_per_hour(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(kd=1.0)
+
+    ramp(pid, freezer, 5.0, 30.0, 1800)
+
+    assert pid.raw_derivative == pytest.approx(-CAP, abs=1e-6)
+
+
+def test_a_coarse_sensor_is_averaged_over_a_long_window(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(kd=1.0)
+
+    for index in range(60):
+        step(pid, freezer, round(TARGET - (19.0 + 0.2 * (index // 10)), 3))
+
+    assert pid.raw_derivative == pytest.approx(-1.2 / 3600, abs=5e-5)
 
 
 def test_derivative_decays_inside_the_deadband(freezer: FrozenDateTimeFactory) -> None:
-    pid = create_pid(kd=1000.0)
-
-    for error in (1.0, 0.6, 0.3, 0.05):
-        step(pid, freezer, error)
-
+    pid = create_pid(kd=10_000.0)
+    ramp(pid, freezer, 19.0, 1.2, 1800)
     entry_derivative = pid.derivative
     assert entry_derivative < -1.0
 
-    for error in (0.0, 0.05, 0.0, 0.05, 0.0, 0.05):
-        step(pid, freezer, error)
-
-    assert entry_derivative < pid.derivative <= 0.0
-    assert abs(pid.derivative) < 0.05 * abs(entry_derivative)
-
-
-def test_integral_stops_on_the_sample_that_leaves_the_deadband(
-    freezer: FrozenDateTimeFactory,
-) -> None:
-    pid = create_pid(ki=0.001)
-
-    for error in (0.3, 0.05, 0.08):
-        step(pid, freezer, error)
-
-    assert pid.integral == 0.002
-
-    step(pid, freezer, 0.5)
-
-    assert pid.integral == 0.0
-
-
-def test_derivative_decays_on_a_steady_error_inside_the_deadband(
-    freezer: FrozenDateTimeFactory,
-) -> None:
-    pid = create_pid(kd=1000.0)
-
-    for error in (1.0, 0.6, 0.3, 0.05):
-        step(pid, freezer, error)
-
-    entry_derivative = pid.derivative
-    assert entry_derivative < -1.0
-
-    for _ in range(6):
+    for _ in range(8):
         step(pid, freezer, 0.05)
 
     assert entry_derivative < pid.derivative <= 0.0
     assert abs(pid.derivative) < 0.05 * abs(entry_derivative)
 
 
+def test_integral_is_held_outside_the_deadband(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(ki=0.001)
+
+    for error in (0.3, 0.05, 0.08):
+        step(pid, freezer, error, seconds=30.0)
+
+    held = pid.integral
+    assert held == 0.002
+
+    step(pid, freezer, 0.5, seconds=30.0)
+    step(pid, freezer, 0.6, seconds=30.0)
+
+    assert pid.integral == held
+
+
 def test_a_restored_pid_does_not_spread_the_downtime_change_over_one_sample(
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    pid = create_pid(kd=1000.0)
+    pid = create_pid(kd=10_000.0)
     pid.restore(State("climate.test", "heat", {"error": 0.3, "derivative_raw": 0.002}))
 
     freezer.tick(timedelta(seconds=300))
-    pid.update(Error(SENSOR, 0.0), heating_curve_value=40.0)
+    pid.update(Error(SENSOR, 0.0, TARGET), heating_curve_value=40.0)
 
     assert pid.derivative == 0.0
 
 
+def test_a_restored_pid_ignores_invalid_values() -> None:
+    pid = create_pid(kp=1.0)
+    state = State(
+        "climate.test", "heat", {"error": "invalid", "integral": None, "heating_curve": "nan"}
+    )
+
+    pid.restore(state)
+
+    assert pid.last_error == 0.0
+    assert pid.integral == 0.0
+
+
 def test_a_held_derivative_fades_as_the_error_stays_put(freezer: FrozenDateTimeFactory) -> None:
-    pid = create_pid(kd=1000.0)
-    for error in (1.0, 0.9, 0.8):
-        freezer.tick(timedelta(seconds=60))
-        pid.update(Error(SENSOR, error), heating_curve_value=40.0)
+    pid = create_pid(kd=10_000.0)
+    ramp(pid, freezer, 19.0, 1.2, 1800)
 
-    freezer.tick(timedelta(seconds=2400))
-    pid.update(Error(SENSOR, 0.8), heating_curve_value=40.0)
+    for _ in range(40):
+        step(pid, freezer, 0.8, seconds=60.0)
 
-    assert abs(pid.derivative) <= 1000.0 * 0.1 / 2400 + 1e-3
+    assert abs(pid.derivative) < 0.01
+
+
+def test_a_reset_keeps_the_measurement_history(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(kd=1.0)
+    ramp(pid, freezer, 19.0, 1.2, 1800)
+
+    pid.update_reset(Error(SENSOR, 3.0, 19.62), heating_curve_value=40.0)
+    step(pid, freezer, round(24.0 - 19.64, 3), target=24.0)
+    step(pid, freezer, round(24.0 - 19.66, 3), target=24.0)
+
+    assert pid.raw_derivative == pytest.approx(-1.2 / 3600, abs=1e-4)
+
+
+def test_switching_the_error_entity_drops_the_derivative(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(kd=1.0)
+    ramp(pid, freezer, 19.0, 1.2, 1800)
+
+    freezer.tick(timedelta(seconds=60))
+    pid.update(Error("sensor.other", 1.0, 20.0), heating_curve_value=40.0)
+
+    assert pid.raw_derivative == 0.0

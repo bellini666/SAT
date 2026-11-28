@@ -64,7 +64,9 @@ async def test_config_entry_diagnostics(
     assert diagnostics["climate"]["control_problems"] == []
     assert "integral" in diagnostics["climate"]["attributes"]
     assert "pulse_width_modulation_state" in diagnostics["climate"]["attributes"]
-    assert diagnostics["climate"]["errors"] == [{"entity_id": "climate.mock_title", "value": -1.5}]
+    assert diagnostics["climate"]["errors"] == [
+        {"entity_id": "climate.mock_title", "value": -1.5, "current": 19.5}
+    ]
     assert diagnostics["coordinator"]["data"]["flame"] == "ON"
     assert diagnostics["coordinator"]["boiler"]["flow_temperature"] == 40.0
     assert (
