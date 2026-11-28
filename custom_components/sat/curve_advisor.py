@@ -156,6 +156,7 @@ class HeatingCurveAdvisor:
     def __init__(self, coefficient: float) -> None:
         self._coefficient = coefficient
         self._store: Store[HeatingCurveAdvisorData] | None = None
+        self._saved_at: float | None = None
         self._coefficient_changed_at: float | None = None
         self._advice: HeatingCurveAdvice | None = None
         self._samples: deque[HeatingCurveAdviceSample] = deque()
@@ -205,8 +206,12 @@ class HeatingCurveAdvisor:
         self._samples.append(sample)
         self._prune(sample.timestamp)
         self._advice = None
-        if self._store is not None:
-            self._store.async_delay_save(self._data_to_save, STORAGE_SAVE_INTERVAL_SECONDS)
+        if self._store is not None and (
+            self._saved_at is None
+            or sample.timestamp - self._saved_at >= STORAGE_SAVE_INTERVAL_SECONDS
+        ):
+            self._saved_at = sample.timestamp
+            self._store.async_delay_save(self._data_to_save)
 
     def _settling(self, now: float) -> bool:
         return (

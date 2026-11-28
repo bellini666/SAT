@@ -157,6 +157,22 @@ async def test_unloading_saves_every_recorded_sample(
     assert len(hass_storage[f"{DOMAIN}.{entry.entry_id}.curve_advisor"]["data"]["samples"]) == 2
 
 
+async def test_steady_sampling_saves_while_running(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    await heat_steadily(climate, entry.runtime_data.coordinator, freezer)
+
+    for _ in range(20):
+        await tick(climate, freezer)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    assert hass_storage[f"{DOMAIN}.{entry.entry_id}.curve_advisor"]["data"]["samples"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def room_has_not_held_its_target(
     hass: HomeAssistant,
     _climate: SatClimate,
