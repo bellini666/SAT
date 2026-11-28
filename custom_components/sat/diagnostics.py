@@ -34,6 +34,20 @@ async def async_get_config_entry_diagnostics(
             "control_problems": climate.control_problems,
             "errors": [asdict(error) for error in climate.errors],
             "attributes": climate.compute_extra_state_attributes(),
+            "wind": asdict(wind) if (wind := climate.current_wind) is not None else None,
+        },
+        "curve_advisor": {
+            **asdict(climate.curve_advisor.advice),
+            "implied_coefficient": climate.implied_curve_coefficient,
+        },
+        "wind_sensitivity": {
+            **asdict(climate.wind_sensitivity.sensitivity),
+            "percent_per_10_kmh": climate.wind_sensitivity.sensitivity.percent_per_10_kmh,
+            "days": [asdict(day) for day in climate.wind_sensitivity.days],
+        },
+        "seasonal_curve": {
+            **asdict(climate.seasonal_curve.fit),
+            "curve_mismatch": climate.seasonal_curve.fit.is_mismatch,
         },
         "coordinator": {
             "device_type": coordinator.device_type,

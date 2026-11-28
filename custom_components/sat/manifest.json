@@ -1,6 +1,9 @@
 {
   "domain": "sat",
   "name": "Smart Autotune Thermostat v2",
+  "after_dependencies": [
+    "recorder"
+  ],
   "categories": [
     "climate.thermostats_heating"
   ],

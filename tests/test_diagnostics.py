@@ -97,3 +97,26 @@ async def test_diagnostics_report_live_climate_attributes(
 
     assert diagnostics["climate"]["attributes"]["heating_curve"] == climate.heating_curve.value
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("mqtt_mock")
+async def test_diagnostics_report_the_heating_curve_insights(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator
+) -> None:
+    assert await async_setup_component(hass, "diagnostics", {})
+    hass.states.async_set("sensor.test_inside_sensor", "19.5")
+    hass.states.async_set("sensor.test_outside_sensor", "5.0")
+
+    entry = MockConfigEntry(domain=DOMAIN, data=DEFAULT_USER_DATA)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    diagnostics: dict[str, Any] = await get_diagnostics_for_config_entry(hass, hass_client, entry)
+
+    assert diagnostics["curve_advisor"]["recommendation"] == "insufficient_samples"
+    assert diagnostics["curve_advisor"]["implied_coefficient"] is None
+    assert diagnostics["wind_sensitivity"]["day_count"] == 0
+    assert diagnostics["seasonal_curve"]["curve_mismatch"] is False
+    assert diagnostics["climate"]["wind"] is None
+    assert await hass.config_entries.async_unload(entry.entry_id)

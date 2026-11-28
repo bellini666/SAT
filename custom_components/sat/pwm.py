@@ -494,6 +494,11 @@ class PWM:
         return [start + offset for start in self._cycle_starts]
 
     @property
+    def maximum_cycle_seconds(self) -> float:
+        """Return the longest cycle the duty cycle calculation can produce."""
+        return self._on_time_max_threshold
+
+    @property
     def enabled(self) -> bool:
         return self._enabled
 

@@ -8,17 +8,29 @@ from homeassistant.const import (
     EntityCategory,
     UnitOfPower,
     UnitOfPressure,
+    UnitOfSpeed,
     UnitOfTemperature,
     UnitOfVolumeFlowRate,
 )
+from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_MAXIMUM_CONSUMPTION,
     CONF_MINIMUM_CONSUMPTION,
     CONF_MODE,
     MODE_MQTT_OPENTHERM,
+    HeatingCurveRecommendation,
+)
+from .curve_advisor import (
+    RECOMMENDATION_MINIMUM_DAYS,
+    RECOMMENDATION_MINIMUM_SAMPLES,
+    RECOMMENDATION_WINDOW_SECONDS,
 )
 from .entity import SatClimateEntity, SatEntity
+from .helpers import float_value
+from .seasonal_curve import MINIMUM_DAYS as SEASONAL_MINIMUM_DAYS
+from .seasonal_curve import MINIMUM_HOURS as SEASONAL_MINIMUM_HOURS
 from .serial import SatSerialCoordinator
 from .serial import sensor as serial_sensor
 from .simulator import SatSimulatorCoordinator
@@ -63,6 +75,11 @@ async def async_setup_entry(
             SatManufacturerSensor(coordinator, _config_entry),
             SatErrorValueSensor(coordinator, _config_entry, climate),
             SatHeatingCurveSensor(coordinator, _config_entry, climate),
+            SatOutsideTemperatureSensor(coordinator, _config_entry, climate),
+            SatWindSpeedSensor(coordinator, _config_entry, climate),
+            SatImpliedCurveCoefficientSensor(coordinator, _config_entry, climate),
+            SatSeasonalCurveCoefficientSensor(coordinator, _config_entry, climate),
+            SatHeatingCurveRecommendationSensor(coordinator, _config_entry, climate),
         ]
     )
 
@@ -285,3 +302,192 @@ class SatBoilerPressureSensor(SatEntity, SensorEntity):
     @override
     def _update_attrs(self) -> None:
         self._attr_native_value = self._coordinator.boiler_pressure
+
+
+class SatOutsideTemperatureSensor(SatClimateEntity, SensorEntity):
+    _attr_translation_key = "outside_temperature"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+
+    def __init__(
+        self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry, climate: SatClimate
+    ) -> None:
+        super().__init__(coordinator, config_entry, climate)
+
+        self._attr_unique_id = f"{config_entry.entry_id}-outside-temperature"
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self.climate_added
+
+    @override
+    def _update_attrs(self) -> None:
+        temperature = self._climate.current_outside_temperature if self.available else None
+
+        self._attr_native_value = round(temperature, 1) if temperature is not None else None
+
+
+class SatWindSpeedSensor(SatClimateEntity, SensorEntity):
+    _attr_translation_key = "wind_speed"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.WIND_SPEED
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfSpeed.KILOMETERS_PER_HOUR
+
+    def __init__(
+        self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry, climate: SatClimate
+    ) -> None:
+        super().__init__(coordinator, config_entry, climate)
+
+        self._attr_unique_id = f"{config_entry.entry_id}-wind-speed"
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self.climate_added
+
+    @override
+    def _update_attrs(self) -> None:
+        wind = self._climate.current_wind if self.available else None
+
+        self._attr_native_value = wind.speed if wind is not None else None
+        self._attr_extra_state_attributes = {"source": wind.entity_id if wind is not None else None}
+
+
+class SatImpliedCurveCoefficientSensor(SatClimateEntity, SensorEntity, RestoreEntity):
+    _attr_translation_key = "implied_curve_coefficient"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry, climate: SatClimate
+    ) -> None:
+        super().__init__(coordinator, config_entry, climate)
+
+        self._attr_unique_id = f"{config_entry.entry_id}-implied-curve-coefficient"
+        self._last_value: float | None = None
+        self._last_measured_at: str | None = None
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+
+        if (
+            (state := await self.async_get_last_state()) is not None
+            and self._last_value is None
+            and (last_value := float_value(state.attributes.get("last_value"))) is not None
+        ):
+            self._last_value = last_value
+            self._last_measured_at = state.attributes.get("last_measured_at")
+            self._update_attrs()
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self.climate_added
+
+    @override
+    def _update_attrs(self) -> None:
+        value = self._climate.implied_curve_coefficient if self.available else None
+
+        if value is not None:
+            self._last_value, self._last_measured_at = value, dt_util.utcnow().isoformat()
+
+        self._attr_native_value = value
+        self._attr_extra_state_attributes = {
+            "last_value": self._last_value,
+            "last_measured_at": self._last_measured_at,
+        }
+
+
+class SatSeasonalCurveCoefficientSensor(SatClimateEntity, SensorEntity):
+    _attr_translation_key = "seasonal_curve_coefficient"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry, climate: SatClimate
+    ) -> None:
+        super().__init__(coordinator, config_entry, climate)
+
+        self._attr_unique_id = f"{config_entry.entry_id}-seasonal-curve-coefficient"
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self.climate_added
+
+    @override
+    def _update_attrs(self) -> None:
+        if not self.available:
+            return
+
+        fit = self._climate.seasonal_curve.fit
+
+        self._attr_native_value = fit.coefficient
+        self._attr_extra_state_attributes = {
+            "days": fit.days,
+            "hours": fit.hours,
+            "minimum_days": SEASONAL_MINIMUM_DAYS,
+            "minimum_hours": SEASONAL_MINIMUM_HOURS,
+            "cold_coefficient": fit.cold_coefficient,
+            "mild_coefficient": fit.mild_coefficient,
+            "curve_mismatch": fit.is_mismatch,
+            "bins": [
+                {
+                    "minimum_temperature": item.minimum_temperature,
+                    "coefficient": item.coefficient,
+                    "hours": item.hours,
+                }
+                for item in fit.bins
+            ],
+        }
+
+
+class SatHeatingCurveRecommendationSensor(SatClimateEntity, SensorEntity):
+    _attr_translation_key = "heating_curve_recommendation"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.ENUM
+
+    def __init__(
+        self, coordinator: SatDataUpdateCoordinator, config_entry: ConfigEntry, climate: SatClimate
+    ) -> None:
+        super().__init__(coordinator, config_entry, climate)
+
+        self._attr_unique_id = f"{config_entry.entry_id}-heating-curve-recommendation"
+        self._attr_options = [recommendation.value for recommendation in HeatingCurveRecommendation]
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self.climate_added
+
+    @override
+    def _update_attrs(self) -> None:
+        if not self.available:
+            return
+
+        advice = self._climate.curve_advisor.advice
+        wind_sensitivity = self._climate.wind_sensitivity.sensitivity
+
+        self._attr_native_value = advice.recommendation.value
+        self._attr_extra_state_attributes = {
+            "confidence": advice.confidence.value if advice.confidence is not None else None,
+            "window_days": RECOMMENDATION_WINDOW_SECONDS // (24 * 60 * 60),
+            "minimum_days": RECOMMENDATION_MINIMUM_DAYS,
+            "minimum_samples": RECOMMENDATION_MINIMUM_SAMPLES,
+            "sample_days": advice.sample_days,
+            "sample_count": advice.sample_count,
+            "median_flow_correction": advice.median_correction,
+            "current_coefficient": self._climate.heating_curve.coefficient,
+            "estimated_coefficient": advice.estimated_coefficient,
+            "suggested_coefficient": advice.suggested_coefficient,
+            "daily_coefficients": dict(advice.daily_coefficients),
+            "daily_wind_speeds": dict(advice.daily_wind_speeds),
+            "wind_days": wind_sensitivity.day_count,
+            "wind_spread": wind_sensitivity.wind_spread,
+            "calm_coefficient": wind_sensitivity.calm_coefficient,
+            "wind_sensitivity_percent_per_10_kmh": wind_sensitivity.percent_per_10_kmh,
+        }
