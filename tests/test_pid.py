@@ -204,3 +204,15 @@ def test_an_error_without_a_reading_decays_the_derivative(freezer: FrozenDateTim
         pid.update(Error("climate.room", 0.0, None), heating_curve_value=40.0)
 
     assert 0 < abs(pid.raw_derivative) < abs(before)
+
+
+def test_a_source_switch_drops_that_entity_history(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(kd=1.0)
+    for _ in range(20):
+        step(pid, freezer, 1.0)
+
+    pid.reset_derivative(Error(SENSOR, 0.4, TARGET - 0.4), SENSOR)
+    for _ in range(10):
+        step(pid, freezer, 0.4)
+
+    assert pid.raw_derivative == 0

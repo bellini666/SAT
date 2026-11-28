@@ -839,7 +839,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         if source != self._inside_source:
             self._inside_source = source
             if source is not None:
-                self.pid.reset_derivative(self.max_error)
+                self.pid.reset_derivative(self.max_error, self.entity_id)
 
     @property
     def error(self) -> float:
