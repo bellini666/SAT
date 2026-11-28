@@ -62,7 +62,6 @@ async def tick(
 async def warm_up(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, entry: MockConfigEntry
 ) -> None:
-    """Climb to the target so the PID holds an integral and a decaying derivative."""
     for temperature in [*range(195, 208), *[209] * 6]:
         hass.states.async_set(INSIDE, str(temperature / 10))
         hass.states.async_set(OUTSIDE, "5.0")

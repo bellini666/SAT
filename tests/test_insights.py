@@ -35,7 +35,6 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
     from homeassistant.util.unit_system import UnitSystem
 
-    from custom_components.sat.area import Area
     from custom_components.sat.fake import SatFakeCoordinator
 
 INSIDE = "sensor.test_inside_sensor"
@@ -283,9 +282,7 @@ async def test_no_sample_once_the_boiler_has_stopped_burning_for_a_whole_cycle(
     assert climate.curve_advisor.advice.sample_count == sample_count
 
 
-async def heat_for_a_bedroom(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory
-) -> tuple[SatClimate, Area]:
+async def heat_for_a_bedroom(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> SatClimate:
     """Heat while the bedroom, not the main room, has the largest error."""
     hass.states.async_set(
         BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": 19.8}
@@ -295,17 +292,15 @@ async def heat_for_a_bedroom(
     assert isinstance(climate, SatClimate)
     await heat_steadily(climate, entry.runtime_data.coordinator, freezer)
 
-    area = climate.areas.get(BEDROOM)
-    assert area is not None
     assert climate.max_error.entity_id == BEDROOM
 
-    return climate, area
+    return climate
 
 
 async def test_a_sample_is_recorded_while_a_secondary_room_that_held_its_target_drives(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
-    climate, _area = await heat_for_a_bedroom(hass, freezer)
+    climate = await heat_for_a_bedroom(hass, freezer)
 
     await tick(climate, freezer)
 
@@ -315,7 +310,7 @@ async def test_a_sample_is_recorded_while_a_secondary_room_that_held_its_target_
 async def test_no_sample_while_the_driving_room_has_no_reading(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
-    climate, _area = await heat_for_a_bedroom(hass, freezer)
+    climate = await heat_for_a_bedroom(hass, freezer)
     hass.states.async_set(
         BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": None}
     )
@@ -332,7 +327,7 @@ async def test_no_sample_while_the_driving_room_has_no_reading(
 async def test_no_sample_while_the_driving_room_has_not_held_its_target(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, unsteady: str
 ) -> None:
-    climate, _area = await heat_for_a_bedroom(hass, freezer)
+    climate = await heat_for_a_bedroom(hass, freezer)
     if unsteady == "history":
         hass.states.async_set(
             BEDROOM, HVACMode.HEAT, {"temperature": 20.0, "current_temperature": 19.2}

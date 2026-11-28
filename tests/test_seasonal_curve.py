@@ -67,17 +67,18 @@ async def fit_of(
     return monitor.fit
 
 
-async def test_pairing_drops_hours_missing_either_statistic(
+async def test_the_fit_drops_hours_missing_either_statistic(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    count = MINIMUM_DAYS * 24
     temperatures: list[StatisticsRow] = [
-        {"start": START, "mean": 5.0},
-        {"start": START + 2 * HOUR, "mean": 0.0},
+        {"start": START + (count + index) * HOUR, "mean": 5.0} for index in range(count)
     ]
 
-    fit = await fit_of(hass, monkeypatch, rows([2.0, 2.5, 3.0]), temperatures)
+    fit = await fit_of(hass, monkeypatch, rows([9.0] * count + [2.0] * count), temperatures)
 
-    assert fit.hours == 2
+    assert fit.hours == count
+    assert fit.coefficient == 2.0
 
 
 async def test_the_fit_waits_for_enough_hours_and_days(

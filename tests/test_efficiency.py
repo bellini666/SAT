@@ -83,10 +83,12 @@ def test_a_period_needs_enough_days_and_degree_days() -> None:
 
 
 def test_days_without_a_temperature_or_with_a_meter_reset_are_dropped() -> None:
-    first = TODAY - timedelta(days=MINIMUM_DAYS + 1)
-    usage = [4.0] * (MINIMUM_DAYS + 2)
+    days = MINIMUM_DAYS + 2
+    first = TODAY - timedelta(days=days)
+    usage = [4.0] * days
     usage[1] = -50.0
-    temperatures = temperatures_by_day(first, [5.0] * (MINIMUM_DAYS + 1))
+    temperatures = temperatures_by_day(first, [5.0] * days)
+    del temperatures[first + timedelta(days=2)]
 
     report = build_report(gas_rows(first, usage), None, temperatures, TODAY)
 
@@ -163,14 +165,14 @@ async def test_the_monitor_reads_the_statistics_of_the_gas_meter(
     assert monitor.report.current.gas_per_degree_day == 1.0
 
 
-async def test_earlier_temperature_sources_take_precedence(
+async def test_earlier_temperature_sources_take_precedence_and_later_ones_fill_the_gaps(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = dt_util.now().date() - timedelta(days=61)
     mirror = er.async_get(hass).async_get_or_create("sensor", DOMAIN, "entry-outside-temperature")
     statistics = {
         METER: gas_rows(first, [1.0] * 30 + [11.0] * 30),
-        "sensor.outside": temperature_rows(first, [18.0] * 30 + [8.0] * 30),
+        "sensor.outside": temperature_rows(first, [18.0] * 30),
         mirror.entity_id: temperature_rows(first, [8.0] * 60),
     }
 
