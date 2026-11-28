@@ -164,8 +164,13 @@ async def test_samples_are_restored_for_the_same_coefficient(hass: HomeAssistant
             "coefficient": 2.0,
             "coefficient_changed_at": None,
             "samples": [
-                {"shape": SHAPE, "timestamp": START, "correction": 3.0, "wind_speed": 9.0}
-                | {"wind_entity_id": "sensor.wind"}
+                {
+                    "shape": SHAPE,
+                    "timestamp": START,
+                    "correction": 3.0,
+                    "wind_speed": 9.0,
+                    "wind_entity_id": "sensor.wind",
+                }
             ],
         }
     )

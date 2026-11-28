@@ -9,9 +9,8 @@ from custom_components.sat.const import DOMAIN
 from custom_components.sat.seasonal_curve import (
     MINIMUM_DAYS,
     MINIMUM_HOURS,
+    SeasonalCurveFit,
     SeasonalCurveMonitor,
-    fit_season,
-    pair_hours,
 )
 
 if TYPE_CHECKING:
@@ -33,61 +32,12 @@ def season(hours: int, coefficient: float = 2.0) -> list[StatisticsRow]:
     return rows([coefficient] * hours)
 
 
-def test_pairing_drops_hours_missing_either_statistic() -> None:
-    temperatures: list[StatisticsRow] = [
-        {"start": START, "mean": 5.0},
-        {"start": START + 2 * HOUR, "mean": 0.0},
-    ]
-
-    paired = pair_hours(rows([2.0, 2.5, 3.0]), temperatures)
-
-    assert [(hour.coefficient, hour.outside_temperature) for hour in paired] == [
-        (2.0, 5.0),
-        (3.0, 0.0),
-    ]
-
-
-def test_the_fit_waits_for_enough_hours_and_days() -> None:
-    hours = pair_hours(season(MINIMUM_HOURS - 1), season(MINIMUM_HOURS - 1))
-
-    fit = fit_season(hours)
-
-    assert fit.coefficient is None
-    assert fit.hours == MINIMUM_HOURS - 1
-    assert fit.days >= 1
-
-
-def test_the_fit_is_the_coefficient_weighted_by_how_cold_it_was() -> None:
-    count = MINIMUM_DAYS * 24
-    coefficients = [2.0] * count
-    temperatures = [10.0] * count
-
-    fit = fit_season(pair_hours(rows(coefficients), rows(temperatures)))
-
-    assert fit.coefficient == 2.0
-    assert fit.days >= MINIMUM_DAYS
-    assert not fit.is_mismatch
-
-
-def test_a_coefficient_that_differs_between_cold_and_mild_weather_is_a_mismatch() -> None:
-    count = MINIMUM_DAYS * 24
-    temperatures = [0.0] * (count // 2) + [12.0] * (count // 2)
-    coefficients = [3.0] * (count // 2) + [2.0] * (count // 2)
-
-    fit = fit_season(pair_hours(rows(coefficients), rows(temperatures)))
-
-    assert fit.cold_coefficient == 3.0
-    assert fit.mild_coefficient == 2.0
-    assert fit.is_mismatch
-    assert [(item.minimum_temperature, item.coefficient) for item in fit.bins] == [
-        (0, 3.0),
-        (12, 2.0),
-    ]
-
-
-async def test_the_monitor_fits_the_statistics_of_the_sensors(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def fit_of(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    coefficients: list[StatisticsRow],
+    temperatures: list[StatisticsRow],
+) -> SeasonalCurveFit:
     entry = MockConfigEntry(domain=DOMAIN)
     entry.add_to_hass(hass)
     registry = er.async_get(hass)
@@ -97,11 +47,7 @@ async def test_the_monitor_fits_the_statistics_of_the_sensors(
     temperature = registry.async_get_or_create(
         "sensor", DOMAIN, f"{entry.entry_id}-outside-temperature"
     )
-    count = MINIMUM_DAYS * 24
-    statistics = {
-        coefficient.entity_id: rows([2.0] * count),
-        temperature.entity_id: rows([5.0] * count),
-    }
+    statistics = {coefficient.entity_id: coefficients, temperature.entity_id: temperatures}
 
     class Instance:
         async def async_add_executor_job(
@@ -118,8 +64,72 @@ async def test_the_monitor_fits_the_statistics_of_the_sensors(
 
     await monitor.async_refresh()
 
-    assert monitor.fit.coefficient == 2.0
-    assert monitor.fit.hours == count
+    return monitor.fit
+
+
+async def test_pairing_drops_hours_missing_either_statistic(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    temperatures: list[StatisticsRow] = [
+        {"start": START, "mean": 5.0},
+        {"start": START + 2 * HOUR, "mean": 0.0},
+    ]
+
+    fit = await fit_of(hass, monkeypatch, rows([2.0, 2.5, 3.0]), temperatures)
+
+    assert fit.hours == 2
+
+
+async def test_the_fit_waits_for_enough_hours_and_days(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fit = await fit_of(hass, monkeypatch, season(MINIMUM_HOURS - 1), season(MINIMUM_HOURS - 1))
+
+    assert fit.coefficient is None
+    assert fit.hours == MINIMUM_HOURS - 1
+    assert fit.days >= 1
+
+
+async def test_the_fit_is_the_coefficient_weighted_by_how_cold_it_was(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    count = MINIMUM_DAYS * 24
+
+    fit = await fit_of(hass, monkeypatch, rows([2.0] * count), rows([10.0] * count))
+
+    assert fit.coefficient == 2.0
+    assert fit.hours == count
+    assert fit.days >= MINIMUM_DAYS
+    assert not fit.is_mismatch
+
+
+async def test_a_coefficient_that_differs_between_cold_and_mild_weather_is_a_mismatch(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    count = MINIMUM_DAYS * 24
+    temperatures = [0.0] * (count // 2) + [12.0] * (count // 2)
+    coefficients = [3.0] * (count // 2) + [2.0] * (count // 2)
+
+    fit = await fit_of(hass, monkeypatch, rows(coefficients), rows(temperatures))
+
+    assert fit.cold_coefficient == 3.0
+    assert fit.mild_coefficient == 2.0
+    assert fit.is_mismatch
+    assert [(item.minimum_temperature, item.coefficient) for item in fit.bins] == [
+        (0, 3.0),
+        (12, 2.0),
+    ]
+
+
+async def test_the_monitor_fits_the_statistics_of_the_sensors(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    count = MINIMUM_DAYS * 24
+
+    fit = await fit_of(hass, monkeypatch, rows([2.0] * count), rows([5.0] * count))
+
+    assert fit.coefficient == 2.0
+    assert fit.hours == count
 
 
 async def test_the_monitor_without_a_recorder_keeps_an_empty_fit(hass: HomeAssistant) -> None:

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from homeassistant.components import sensor
 from homeassistant.components.recorder import DOMAIN as RECORDER_DOMAIN
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.statistics import StatisticsRow, statistics_during_period
+from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.const import UnitOfTemperature
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -75,21 +75,6 @@ class SeasonalCurveFit:
             return False
 
         return abs(self.cold_coefficient - self.mild_coefficient) >= MISMATCH_MINIMUM_DIFFERENCE
-
-
-def pair_hours(
-    coefficients: list[StatisticsRow], temperatures: list[StatisticsRow]
-) -> list[SeasonalCurveHour]:
-    """Pair the hourly coefficient means with the outside temperature of the same hour."""
-    outside = {row["start"]: mean for row in temperatures if (mean := row.get("mean")) is not None}
-
-    return [
-        SeasonalCurveHour(
-            start=row["start"], coefficient=mean, outside_temperature=outside[row["start"]]
-        )
-        for row in coefficients
-        if (mean := row.get("mean")) is not None and row["start"] in outside
-    ]
 
 
 def _side_coefficient(hours: list[SeasonalCurveHour]) -> float | None:
@@ -176,6 +161,18 @@ class SeasonalCurveMonitor:
             {"mean"},
         )
 
+        outside = {
+            row["start"]: mean
+            for row in rows.get(temperature_id, [])
+            if (mean := row.get("mean")) is not None
+        }
+
         self.fit = fit_season(
-            pair_hours(rows.get(coefficient_id, []), rows.get(temperature_id, []))
+            [
+                SeasonalCurveHour(
+                    start=row["start"], coefficient=mean, outside_temperature=outside[row["start"]]
+                )
+                for row in rows.get(coefficient_id, [])
+                if (mean := row.get("mean")) is not None and row["start"] in outside
+            ]
         )

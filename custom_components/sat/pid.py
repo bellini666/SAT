@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
+from statistics import linear_regression
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -246,15 +247,12 @@ class PID:
                 len(samples) >= DERIVATIVE_MINIMUM_SAMPLES
                 and now - samples[0][0] >= DERIVATIVE_MINIMUM_SPAN_RATIO * window
             ):
-                mean_time = sum(time for time, _ in samples) / len(samples)
-                mean_temperature = sum(temperature for _, temperature in samples) / len(samples)
-                variance = sum((time - mean_time) ** 2 for time, _ in samples)
-                covariance = sum(
-                    (time - mean_time) * (temperature - mean_temperature)
-                    for time, temperature in samples
+                times, temperatures = zip(*samples, strict=True)
+                target = clamp(
+                    -linear_regression(times, temperatures).slope,
+                    -DERIVATIVE_CAP,
+                    DERIVATIVE_CAP,
                 )
-
-                target = clamp(-covariance / variance, -DERIVATIVE_CAP, DERIVATIVE_CAP)
 
         filtered_derivative = alpha1 * target + (1 - alpha1) * self._raw_derivative
         self._raw_derivative = alpha2 * filtered_derivative + (1 - alpha2) * self._raw_derivative

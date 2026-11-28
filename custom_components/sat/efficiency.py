@@ -91,37 +91,6 @@ def _date(row: StatisticsRow) -> date:
     return dt_util.as_local(dt_util.utc_from_timestamp(row["start"])).date()
 
 
-def merge_temperatures(sources: list[list[StatisticsRow]]) -> dict[date, float]:
-    """Combine temperature statistics, where earlier sources take precedence."""
-    merged: dict[date, float] = {}
-
-    for rows in sources:
-        for row in rows:
-            if (mean := float_value(row.get("mean"))) is not None:
-                merged.setdefault(_date(row), mean)
-
-    return merged
-
-
-def pair_days(
-    gas_rows: list[StatisticsRow], temperatures: dict[date, float]
-) -> list[EfficiencyDay]:
-    """Pair the gas use of each day with its heating need."""
-    daily: dict[date, float] = {}
-
-    for row in gas_rows:
-        if (change := float_value(row.get("change"))) is not None and change >= 0:
-            daily[_date(row)] = change
-
-    return [
-        EfficiencyDay(
-            date=day, gas=gas, degree_days=max(0.0, DEGREE_DAY_BASE_CELSIUS - temperature)
-        )
-        for day, gas in daily.items()
-        if (temperature := temperatures.get(day)) is not None
-    ]
-
-
 def _period(days: list[EfficiencyDay]) -> EfficiencyPeriod | None:
     degree_days = sum(day.degree_days for day in days)
 
@@ -148,7 +117,19 @@ def build_report(
     gas_rows: list[StatisticsRow], unit: str | None, temperatures: dict[date, float], today: date
 ) -> EfficiencyReport:
     """Derive the efficiency report of the last year and the year before from daily statistics."""
-    days = pair_days(gas_rows, temperatures)
+    daily: dict[date, float] = {}
+
+    for row in gas_rows:
+        if (change := float_value(row.get("change"))) is not None and change >= 0:
+            daily[_date(row)] = change
+
+    days = [
+        EfficiencyDay(
+            date=day, gas=gas, degree_days=max(0.0, DEGREE_DAY_BASE_CELSIUS - temperature)
+        )
+        for day, gas in daily.items()
+        if (temperature := temperatures.get(day)) is not None
+    ]
 
     return EfficiencyReport(
         unit=unit,
@@ -209,9 +190,15 @@ class EfficiencyMonitor:
         )
         mirror_rows = rows.get(mirror_id, []) if mirror_id is not None else []
 
+        temperatures: dict[date, float] = {}
+        for temperature_rows in [*sensors, mirror_rows]:
+            for row in temperature_rows:
+                if (mean := float_value(row.get("mean"))) is not None:
+                    temperatures.setdefault(_date(row), mean)
+
         self.report = build_report(
             rows.get(gas_id, []),
             metadata[gas_id][1]["unit_of_measurement"] if gas_id in metadata else None,
-            merge_temperatures([*sensors, mirror_rows]),
+            temperatures,
             dt_util.now().date(),
         )
