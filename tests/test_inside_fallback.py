@@ -59,6 +59,21 @@ async def tick(
     await hass.async_block_till_done()
 
 
+async def warm_up(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, entry: MockConfigEntry
+) -> None:
+    """Climb to the target so the PID holds an integral and a decaying derivative."""
+    for temperature in [*range(195, 208), *[209] * 6]:
+        hass.states.async_set(INSIDE, str(temperature / 10))
+        hass.states.async_set(OUTSIDE, "5.0")
+        hass.states.async_set(THERMOSTAT, "heat", {"current_temperature": 20.9})
+        await tick(hass, freezer, entry, 60)
+
+    pid = entry.runtime_data.climate.pid
+    assert pid.integral > 0
+    assert pid.raw_derivative != 0
+
+
 async def test_wall_thermostat_backs_up_a_lost_inside_sensor(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -96,20 +111,20 @@ async def test_radiator_mean_backs_up_without_a_thermostat(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_switching_source_keeps_the_integral(
+async def test_switching_source_keeps_the_integral_and_drops_the_derivative(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
     entry = await setup_heating(hass, {CONF_THERMOSTAT: THERMOSTAT})
     climate = entry.runtime_data.climate
-    hass.states.async_set(THERMOSTAT, "heat", {"current_temperature": 20.9})
-    climate.pid._integral = 1.0
-    climate.pid._raw_derivative = 0.5
+    await warm_up(hass, freezer, entry)
+    integral = climate.pid.integral
 
     hass.states.async_set(INSIDE, "unavailable")
     await tick(hass, freezer, entry, 1)
     await tick(hass, freezer, entry, 121)
 
-    assert climate.pid.integral == 1.0
+    assert climate.compute_extra_state_attributes()["inside_temperature_source"] == "thermostat"
+    assert climate.pid.integral >= integral
     assert climate.pid.raw_derivative == 0
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -198,15 +213,15 @@ async def test_a_stale_inside_sensor_keeps_the_integral_while_a_backup_takes_ove
         hass, {CONF_THERMOSTAT: THERMOSTAT}, {CONF_SENSOR_MAX_VALUE_AGE: "00:05:00"}
     )
     climate = entry.runtime_data.climate
-    climate.pid._integral = 1.0
-    hass.states.async_set(THERMOSTAT, "heat", {"current_temperature": 20.9})
+    await warm_up(hass, freezer, entry)
+    integral = climate.pid.integral
 
     await tick(hass, freezer, entry, 301)
     hass.states.async_set(OUTSIDE, "5.0")
     hass.states.async_set(THERMOSTAT, "heat", {"current_temperature": 20.9})
-    assert climate.pid.integral >= 1.0
+    assert climate.pid.integral >= integral
 
     await tick(hass, freezer, entry, 121)
     assert climate.compute_extra_state_attributes()["inside_temperature_source"] == "thermostat"
-    assert climate.pid.integral >= 1.0
+    assert climate.pid.integral >= integral
     assert await hass.config_entries.async_unload(entry.entry_id)
