@@ -42,3 +42,4 @@ class Error:
 
     entity_id: str
     value: float
+    current: float | None = None

@@ -99,7 +99,9 @@ class Area:
         if target_temperature is None or current_temperature is None:
             return None
 
-        return Error(self._entity_id, round(target_temperature - current_temperature, 2))
+        return Error(
+            self._entity_id, round(target_temperature - current_temperature, 2), current_temperature
+        )
 
     async def async_added_to_hass(self, hass: HomeAssistant) -> None:
         self._hass = hass
