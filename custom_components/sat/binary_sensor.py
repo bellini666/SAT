@@ -404,8 +404,6 @@ class SatBoilerFaultSensor(SatEntity, BinarySensorEntity):
 
 @dataclass(frozen=True, slots=True)
 class PressureSample:
-    """Smoothed pressure reading together with the boiler temperature it was taken at."""
-
     timestamp: float
     pressure: float
     boiler_temperature: float | None
@@ -478,7 +476,12 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
         now = dt_util.utcnow().timestamp()
         raw_pressure = self._coordinator.boiler_pressure
 
-        self._track_active_state(now)
+        active = self._coordinator.device_active
+        if self._last_active is not None and self._last_active != active:
+            self._drop_rate_suspended_until = now + PRESSURE_DROP_RATE_SETTLE_SECONDS
+            self._pressure_samples.clear()
+
+        self._last_active = active
 
         if raw_pressure is None:
             self._attr_is_on = self._attr_is_on is True or (
@@ -544,15 +547,6 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
             "pressure_drop_rate_bar_per_hour": self._last_drop_rate,
             "last_seen_pressure_timestamp": self._last_seen_pressure,
         }
-
-    def _track_active_state(self, now: float) -> None:
-        active = self._coordinator.device_active
-
-        if self._last_active is not None and self._last_active != active:
-            self._drop_rate_suspended_until = now + PRESSURE_DROP_RATE_SETTLE_SECONDS
-            self._pressure_samples.clear()
-
-        self._last_active = active
 
     def _drop_rate(self) -> float | None:
         """Return the pressure loss in bar per hour, or None when it cannot be told from noise."""

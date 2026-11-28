@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, override
 
 from homeassistant.components.water_heater import (
     STATE_GAS,
@@ -57,5 +57,5 @@ class SatWaterHeater(SatEntity, WaterHeaterEntity):
         self._attr_native_current_temperature = self._coordinator.hot_water_temperature
 
     @override
-    async def async_set_temperature(self, **kwargs: Any) -> None:
+    async def async_set_temperature(self, **kwargs: float) -> None:
         await self._coordinator.async_set_control_hot_water_setpoint(kwargs[ATTR_TEMPERATURE])

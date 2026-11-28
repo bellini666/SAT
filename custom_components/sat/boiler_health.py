@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from statistics import linear_regression, median
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -28,14 +28,27 @@ PRESSURE_TOP_UP_MINIMUM_RISE_BAR = 0.2
 PRESSURE_TOP_UP_PROBLEM_COUNT = 2
 
 
-def boiler_health_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+class PressureDayData(TypedDict):
+    date: str
+    pressure: float
+
+
+class PressureAccumulatorData(TypedDict):
+    date: str
+    pressures: list[float]
+
+
+class BoilerHealthData(TypedDict):
+    days: list[PressureDayData]
+    current: PressureAccumulatorData | None
+
+
+def boiler_health_store(hass: HomeAssistant, entry_id: str) -> Store[BoilerHealthData]:
     return Store(hass, 1, f"{DOMAIN}.{entry_id}.boiler_health")
 
 
 @dataclass(frozen=True, slots=True)
 class PressureDay:
-    """Median cold boiler pressure of a completed day."""
-
     date: str
     pressure: float
 
@@ -46,16 +59,12 @@ class PressureDay:
 
 @dataclass(slots=True)
 class PressureAccumulator:
-    """Cold pressure readings collected during the current day."""
-
     date: str
     pressures: list[float] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
 class PressureTrend:
-    """Cold pressure development since the last top-up."""
-
     days: int = 0
     top_ups: int = 0
     loss_bar: float | None = None
@@ -76,39 +85,9 @@ class PressureTrend:
         return self.is_slow_loss or self.top_ups >= PRESSURE_TOP_UP_PROBLEM_COUNT
 
 
-def evaluate_pressure_trend(days: list[PressureDay], today: int) -> PressureTrend:
-    """Derive the pressure trend from the completed days inside the trend window."""
-    measured = [day for day in days if day.ordinal >= today - PRESSURE_TREND_WINDOW_DAYS]
-
-    top_up_indexes = [
-        index
-        for index in range(1, len(measured))
-        if measured[index].pressure - measured[index - 1].pressure
-        >= PRESSURE_TOP_UP_MINIMUM_RISE_BAR
-    ]
-
-    segment = measured[top_up_indexes[-1] :] if top_up_indexes else measured
-    if len(segment) < PRESSURE_TREND_MINIMUM_DAYS:
-        return PressureTrend(days=len(segment), top_ups=len(top_up_indexes))
-
-    slope = linear_regression(
-        [day.ordinal for day in segment], [day.pressure for day in segment]
-    ).slope
-    span = segment[-1].ordinal - segment[0].ordinal
-
-    return PressureTrend(
-        days=len(segment),
-        top_ups=len(top_up_indexes),
-        loss_bar=round(-slope * span, 3),
-        slope_bar_per_day=round(-slope, 4),
-    )
-
-
 class BoilerHealthMonitor:
-    """Keep a daily history of the cold boiler pressure that survives restarts."""
-
     def __init__(self) -> None:
-        self._store: Store[dict[str, Any]] | None = None
+        self._store: Store[BoilerHealthData] | None = None
         self._pressure_sampled_at: float | None = None
         self._current: PressureAccumulator | None = None
         self._days: deque[PressureDay] = deque()
@@ -141,26 +120,7 @@ class BoilerHealthMonitor:
     ) -> None:
         """Roll the day over and sample the pressure while the boiler is cold."""
         today = dt_util.now().date()
-        accumulator = self._accumulator(today)
 
-        if pressure is None or flame_active or flow_temperature is None:
-            return
-
-        if flow_temperature > COLD_BOILER_MAXIMUM_CELSIUS:
-            return
-
-        if (
-            self._pressure_sampled_at is not None
-            and (now - self._pressure_sampled_at) < PRESSURE_SAMPLE_INTERVAL_SECONDS
-        ):
-            return
-
-        self._pressure_sampled_at = now
-        accumulator.pressures.append(pressure)
-
-        self._schedule_save()
-
-    def _accumulator(self, today: date) -> PressureAccumulator:
         if self._current is None:
             self._current = PressureAccumulator(date=today.isoformat())
 
@@ -179,17 +139,59 @@ class BoilerHealthMonitor:
             self._evaluate()
             self._schedule_save()
 
-        return self._current
+        if pressure is None or flame_active or flow_temperature is None:
+            return
+
+        if flow_temperature > COLD_BOILER_MAXIMUM_CELSIUS:
+            return
+
+        if (
+            self._pressure_sampled_at is not None
+            and (now - self._pressure_sampled_at) < PRESSURE_SAMPLE_INTERVAL_SECONDS
+        ):
+            return
+
+        self._pressure_sampled_at = now
+        self._current.pressures.append(pressure)
+
+        self._schedule_save()
 
     def _evaluate(self) -> None:
         today = date.fromisoformat(self._current.date) if self._current else dt_util.now().date()
-        self._trend = evaluate_pressure_trend(list(self._days), today.toordinal())
+        ordinal = today.toordinal()
+        measured = [
+            day for day in self._days if day.ordinal >= ordinal - PRESSURE_TREND_WINDOW_DAYS
+        ]
+
+        top_up_indexes = [
+            index
+            for index in range(1, len(measured))
+            if measured[index].pressure - measured[index - 1].pressure
+            >= PRESSURE_TOP_UP_MINIMUM_RISE_BAR
+        ]
+
+        segment = measured[top_up_indexes[-1] :] if top_up_indexes else measured
+        if len(segment) < PRESSURE_TREND_MINIMUM_DAYS:
+            self._trend = PressureTrend(days=len(segment), top_ups=len(top_up_indexes))
+            return
+
+        slope = linear_regression(
+            [day.ordinal for day in segment], [day.pressure for day in segment]
+        ).slope
+        span = segment[-1].ordinal - segment[0].ordinal
+
+        self._trend = PressureTrend(
+            days=len(segment),
+            top_ups=len(top_up_indexes),
+            loss_bar=round(-slope * span, 3),
+            slope_bar_per_day=round(-slope, 4),
+        )
 
     def _schedule_save(self) -> None:
         if self._store is not None:
             self._store.async_delay_save(self._data_to_save, STORAGE_SAVE_DELAY_SECONDS)
 
-    def _data_to_save(self) -> dict[str, Any]:
+    def _data_to_save(self) -> BoilerHealthData:
         return {
             "days": [{"date": day.date, "pressure": day.pressure} for day in self._days],
             "current": (

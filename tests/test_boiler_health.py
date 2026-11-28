@@ -12,7 +12,6 @@ from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from custom_components.sat.boiler_health import (
     BoilerHealthMonitor,
     PressureDay,
-    evaluate_pressure_trend,
 )
 from custom_components.sat.const import DOMAIN
 from custom_components.sat.fake import SatFakeCoordinator
@@ -193,11 +192,27 @@ async def test_pressure_health_flags_a_reading_that_stops(
         ([1.8] * 10 + [1.0] * 5 + [1.8 - 0.02 * index for index in range(20)], True, 1),
     ],
 )
-def test_pressure_trend(pressures: list[float], problem: bool, top_ups: int) -> None:
-    trend = evaluate_pressure_trend(days(pressures), dt_util.now().date().toordinal())
+async def test_pressure_trend(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    pressures: list[float],
+    problem: bool,
+    top_ups: int,
+) -> None:
+    key = f"{DOMAIN}.{ENTRY_ID}.boiler_health"
+    hass_storage[key] = {
+        "version": 1,
+        "key": key,
+        "data": {
+            "days": [{"date": day.date, "pressure": day.pressure} for day in days(pressures)],
+            "current": None,
+        },
+    }
+    monitor = BoilerHealthMonitor()
+    await monitor.async_load(hass, ENTRY_ID)
 
-    assert trend.is_problem is problem
-    assert trend.top_ups == top_ups
+    assert monitor.trend.is_problem is problem
+    assert monitor.trend.top_ups == top_ups
 
 
 @pytest.mark.usefixtures("hass_storage")
