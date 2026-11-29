@@ -61,6 +61,8 @@ class Flame:
     IGNITION_OVERSHOOT_MARGIN: float = 4.0
     # The cut-out ends the burn 6 to 11 s after the peak; listeners are notified every 5 s
     IGNITION_CUT_OUT_SECONDS: float = 30.0
+    # A Remeha relit within 4 min of a burn starts on a warm exchanger and cuts out
+    WARM_RELIGHT_SECONDS: float = 300.0
     # A hot water request can end before the listener batch that first shows the flame
     HOT_WATER_LEAD_SECONDS: float = 30.0
     # A heating burn cuts out 5 to 7 °C above its setpoint; a Remeha preheat runs ~20 °C above
@@ -110,6 +112,7 @@ class Flame:
         self._has_completed_first_cycle: bool = False
         self._flame_on_monotonic: float | None = None
         self._flame_off_monotonic: float | None = None
+        self._burn_ended_monotonic: float | None = None
         self._demand_since_monotonic: float | None = None
         self._demand_ended_monotonic: float | None = None
         self._waiting_for_flame_since_monotonic: float | None = None
@@ -119,6 +122,7 @@ class Flame:
         self._burn_peak_monotonic: float | None = None
         self._burn_hot_water: bool = False
         self._burn_ignition_flow: float | None = None
+        self._burn_relit_warm: bool = False
         self._burn_highest_setpoint: float | None = None
         self._hot_water_seen_monotonic: float | None = None
         self._burn_setpoint: float | None = None
@@ -304,6 +308,10 @@ class Flame:
                 and not hot_water
             )
             self._pwm_planned_on_seconds = pwm.duty_cycle[0] if pwm_burn else None
+            self._burn_relit_warm = (
+                self._burn_ended_monotonic is not None
+                and now - self._burn_ended_monotonic < self.WARM_RELIGHT_SECONDS
+            )
             self._flame_on_monotonic = now
             self._flame_off_monotonic = None
             self._burn_peak_flow = boiler_state.flow_temperature
@@ -352,6 +360,7 @@ class Flame:
 
             self._flame_on_monotonic = None
             self._flame_off_monotonic = now
+            self._burn_ended_monotonic = now
             # The setpoint drops to the minimum before the flame goes out, and an exchanger still
             # hot from hot water starts near its peak, so both limits need the burn's own history
             if (
@@ -400,6 +409,7 @@ class Flame:
 
                 if (
                     cut_short
+                    and not self._burn_relit_warm
                     and self._burn_peak_flow is not None
                     and self._burn_setpoint is not None
                     and self._burn_peak_flow > self._burn_setpoint + self.IGNITION_OVERSHOOT_MARGIN

@@ -374,6 +374,28 @@ def test_an_ignition_spike_warns_only_when_the_boiler_cuts_the_burn(
         assert (flame.last_cut_short_peak_flow, flame.last_cut_short_setpoint) == (46.5, 40.0)
 
 
+@pytest.mark.parametrize("hot_water", [False, True], ids=["after_heating", "after_hot_water"])
+@pytest.mark.parametrize(("minutes", "warns"), [(4, False), (10, True)], ids=["warm", "cooled"])
+def test_a_relight_on_a_warm_exchanger_does_not_ask_for_a_higher_overshoot_protection_value(
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+    hot_water: bool,
+    minutes: int,
+    warns: bool,
+) -> None:
+    flame = Flame()
+    flame.update(boiler_state(True, hot_water=hot_water, setpoint=40.0, flow=45.0))
+    freezer.tick(timedelta(minutes=2))
+    flame.update(boiler_state(False, setpoint=40.0, flow=45.0))
+    freezer.tick(timedelta(minutes=minutes))
+
+    with caplog.at_level(logging.WARNING):
+        ignition_spike(flame, freezer, pwm_off_first=False)
+
+    assert ("raise the overshoot protection value" in caplog.text) is warns
+    assert flame.cut_short_burn_ends != ()
+
+
 def test_a_burn_the_boiler_ends_after_the_ignition_spike_settled_does_not_warn(
     freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -517,7 +539,8 @@ def test_a_heating_burn_right_after_a_hot_water_burn_is_judged_as_heating(
     with caplog.at_level(logging.WARNING):
         ignition_spike(flame, freezer, pwm_off_first=False)
 
-    assert "raise the overshoot protection value" in caplog.text
+    assert len(flame.cut_short_burn_ends) == 1
+    assert "overshoot protection" not in caplog.text
 
 
 @pytest.mark.parametrize("hot_water_from_ignition", [True, False], ids=["keep_warm", "mid_burn"])
