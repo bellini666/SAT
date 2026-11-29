@@ -319,6 +319,25 @@ async def test_unblocking_a_room_restores_its_error(hass: HomeAssistant) -> None
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_unblocking_a_room_applies_its_demand_without_the_setpoint_filter(
+    hass: HomeAssistant,
+) -> None:
+    hass.states.async_set(ROOM, HVACMode.HEAT, {**HEATING_ROOM, "heating_blocked_by": "startup"})
+    entry = await setup_rooms(hass)
+    climate = entry.runtime_data.climate
+    await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await climate.async_control_heating_loop()
+
+    hass.states.async_set(ROOM, HVACMode.HEAT, {**HEATING_ROOM, "heating_blocked_by": None})
+    await hass.async_block_till_done()
+    await climate.async_control_heating_loop()
+
+    assert climate._calculated_setpoint == climate.requested_setpoint
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_room_without_a_reading_gives_the_pid_no_measurement(hass: HomeAssistant) -> None:
     hass.states.async_set(ROOM, HVACMode.HEAT, {"hvac_action": "heating", "temperature": 23.0})
     entry = await setup_rooms(hass)
@@ -424,6 +443,41 @@ async def test_steady_error_keeps_the_integral(
         await climate.async_control_heating_loop()
 
     assert climate.pid.integral != 0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    "room_attributes",
+    [
+        {"temperature": 21.0, "current_temperature": 20.9, "heating_blocked_by": "maintenance"},
+        {"temperature": 21.1, "current_temperature": 20.9},
+    ],
+)
+async def test_room_events_keep_the_integral(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, room_attributes: dict[str, Any]
+) -> None:
+    hass.states.async_set(ROOM, HVACMode.HEAT, {"temperature": 21.0, "current_temperature": 20.9})
+    entry = await setup_rooms(hass)
+    climate = entry.runtime_data.climate
+    await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+
+    for _ in range(7):
+        freezer.tick(timedelta(hours=1))
+        hass.states.async_set("sensor.test_inside_sensor", "21.0", force_update=True)
+        hass.states.async_set("sensor.test_outside_sensor", "9.9", force_update=True)
+        await hass.async_block_till_done()
+        await climate.async_control_heating_loop()
+    assert climate.max_error.entity_id == ROOM
+    integral = climate.pid.integral
+    assert integral != 0
+
+    hass.states.async_set(ROOM, HVACMode.HEAT, room_attributes)
+    await hass.async_block_till_done()
+
+    assert climate.pid.integral == integral
+    assert climate.pid.last_error == climate.max_error.value
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

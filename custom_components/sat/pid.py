@@ -103,7 +103,7 @@ class PID:
         self._integral: float = 0.0
         self._raw_derivative: float = 0.0
 
-    def update(self, error: Error, heating_curve_value: float) -> None:
+    def update(self, error: Error, heating_curve_value: float, *, force: bool = False) -> None:
         """Update the PID controller with the current error and heating curve value.
 
         :param error: The max error between all the target and current temperatures.
@@ -116,7 +116,11 @@ class PID:
             return
 
         # Enforce minimum sample time if configured
-        if self._sample_time_limit is not None and time_elapsed < self._sample_time_limit:
+        if (
+            not force
+            and self._sample_time_limit is not None
+            and time_elapsed < self._sample_time_limit
+        ):
             return
 
         # Update integral and derivative based on the previously stored error
