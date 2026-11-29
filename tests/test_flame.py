@@ -602,6 +602,27 @@ async def test_cycle_statistics_survive_a_reload(
     assert restored.health_status == FlameStatus.PWM_SHORT
 
 
+async def test_a_relight_after_a_reload_remembers_the_warm_exchanger(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    flame = Flame()
+    await flame.async_initialize(hass, "sat")
+    flame.update(boiler_state(True))
+    freezer.tick(timedelta(minutes=5))
+    flame.update(boiler_state(False))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    restored = Flame()
+    await restored.async_initialize(hass, "sat")
+    freezer.tick(timedelta(minutes=2))
+
+    with caplog.at_level(logging.WARNING):
+        ignition_spike(restored, freezer, pwm_off_first=False)
+
+    assert "overshoot protection" not in caplog.text
+
+
 async def test_initializing_again_does_not_count_the_stored_cycles_twice(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:

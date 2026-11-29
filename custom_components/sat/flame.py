@@ -163,6 +163,8 @@ class Flame:
         self._last_cut_short_peak_flow = data.get("last_cut_short_peak_flow")
         self._last_cut_short_setpoint = data.get("last_cut_short_setpoint")
         self._has_completed_first_cycle = self._average_on_time_seconds is not None
+        if self._burn_ended_monotonic is None and (ended := data.get("burn_ended")) is not None:
+            self._burn_ended_monotonic = ended + offset
 
         def stored(key: str) -> list[tuple[float, Any]]:
             return [(ended + offset, value) for ended, value in data.get(key, [])]
@@ -192,6 +194,9 @@ class Flame:
             "last_cycle_duration_seconds": self._last_cycle_duration_seconds,
             "last_cut_short_peak_flow": self._last_cut_short_peak_flow,
             "last_cut_short_setpoint": self._last_cut_short_setpoint,
+            "burn_ended": None
+            if self._burn_ended_monotonic is None
+            else self._burn_ended_monotonic + offset,
             "cycle_end_times": [ended + offset for ended in self._cycle_end_times_window],
             "on_durations": [(ended + offset, value) for ended, value in self._on_durations_window],
             "on_deltas": [(ended + offset, value) for ended, value in self._on_deltas_window],
