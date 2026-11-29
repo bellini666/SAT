@@ -308,7 +308,6 @@ async def test_unblocking_a_room_restores_its_error(hass: HomeAssistant) -> None
     hass.states.async_set(ROOM, HVACMode.HEAT, {**HEATING_ROOM, "heating_blocked_by": "startup"})
     entry = await setup_rooms(hass)
     climate = entry.runtime_data.climate
-    await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
     await climate.async_set_target_temperature(21.0)
     assert climate.max_error.entity_id == climate.entity_id
 
