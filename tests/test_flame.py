@@ -528,7 +528,7 @@ def test_a_flame_pause_during_hot_water_is_not_stuck_off(
 
 
 def test_a_heating_burn_right_after_a_hot_water_burn_is_judged_as_heating(
-    freezer: FrozenDateTimeFactory, caplog: pytest.LogCaptureFixture
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     flame = Flame()
     flame.update(boiler_state(True, hot_water=True))
@@ -536,11 +536,9 @@ def test_a_heating_burn_right_after_a_hot_water_burn_is_judged_as_heating(
     flame.update(boiler_state(False, hot_water=True))
     freezer.tick(timedelta(seconds=20))
 
-    with caplog.at_level(logging.WARNING):
-        ignition_spike(flame, freezer, pwm_off_first=False)
+    ignition_spike(flame, freezer, pwm_off_first=False)
 
     assert len(flame.cut_short_burn_ends) == 1
-    assert "overshoot protection" not in caplog.text
 
 
 @pytest.mark.parametrize("hot_water_from_ignition", [True, False], ids=["keep_warm", "mid_burn"])

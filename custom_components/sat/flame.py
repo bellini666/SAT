@@ -61,7 +61,7 @@ class Flame:
     IGNITION_OVERSHOOT_MARGIN: float = 4.0
     # The cut-out ends the burn 6 to 11 s after the peak; listeners are notified every 5 s
     IGNITION_CUT_OUT_SECONDS: float = 30.0
-    # A Remeha relit within 4 min of a burn starts on a warm exchanger and cuts out
+    # A Remeha relit up to 4 min after a burn starts on a warm exchanger and cuts out; 1 min margin
     WARM_RELIGHT_SECONDS: float = 300.0
     # A hot water request can end before the listener batch that first shows the flame
     HOT_WATER_LEAD_SECONDS: float = 30.0
