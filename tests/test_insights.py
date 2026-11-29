@@ -134,8 +134,9 @@ async def test_steady_heating_records_a_sample_and_implies_a_coefficient(
     shape = climate.heating_curve.shape
     assert shape is not None
     assert climate.curve_advisor.advice.sample_count == 1
+    assert climate.pid.proportional != 0
     assert climate.implied_curve_coefficient == pytest.approx(
-        climate.heating_curve.coefficient + 4 * climate.pid.output / shape, abs=0.01
+        climate.heating_curve.coefficient + 4 * climate.pid.integral / shape, abs=0.01
     )
     assert await hass.config_entries.async_unload(entry.entry_id)
 

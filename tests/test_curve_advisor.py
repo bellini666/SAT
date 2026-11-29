@@ -3,8 +3,9 @@
 from typing import TYPE_CHECKING
 
 import pytest
+from homeassistant.helpers.storage import Store
 
-from custom_components.sat.const import HeatingCurveConfidence, HeatingCurveRecommendation
+from custom_components.sat.const import DOMAIN, HeatingCurveConfidence, HeatingCurveRecommendation
 from custom_components.sat.curve_advisor import (
     RECOMMENDATION_COEFFICIENT_SETTLE_SECONDS,
     RECOMMENDATION_MINIMUM_DAILY_SAMPLES,
@@ -242,3 +243,18 @@ def test_error_history_holds_target_when_steady_and_near_zero(
         history.record(error, START + index * step)
 
     assert history.holds_target() is holds
+
+
+async def test_samples_saved_with_the_proportional_term_are_dropped(hass: HomeAssistant) -> None:
+    await Store(hass, 1, f"{DOMAIN}.entry.curve_advisor").async_save(
+        {
+            "coefficient": 2.0,
+            "coefficient_changed_at": None,
+            "samples": [{"shape": SHAPE, "timestamp": START, "correction": 3.0}],
+        }
+    )
+
+    advisor = HeatingCurveAdvisor(2.0)
+    await advisor.async_added_to_hass(hass, "entry", START)
+
+    assert advisor.advice.sample_count == 0

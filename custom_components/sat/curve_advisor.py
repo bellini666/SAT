@@ -1,4 +1,4 @@
-"""Recommend a heating curve coefficient from the correction the PID keeps applying."""
+"""Recommend a heating curve coefficient from the integral the PID keeps."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass, replace
 from statistics import median
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict, override
 
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -46,7 +46,7 @@ HEATING_CURVE_SETTLE_SECONDS = 1800.0
 MINIMUM_COEFFICIENT = 0.1
 MAXIMUM_COEFFICIENT = 12.0
 
-STORAGE_VERSION = 1
+STORAGE_VERSION = 2
 STORAGE_SAVE_INTERVAL_SECONDS = 900.0
 
 
@@ -64,13 +64,27 @@ class HeatingCurveAdvisorData(TypedDict):
     samples: list[HeatingCurveAdviceSampleData]
 
 
-def curve_advisor_store(hass: HomeAssistant, entry_id: str) -> Store[HeatingCurveAdvisorData]:
-    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.curve_advisor")
+class HeatingCurveAdvisorStore(Store[HeatingCurveAdvisorData]):
+    @override
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: Mapping[str, object]
+    ) -> HeatingCurveAdvisorData:
+        """Drop the samples of version 1, whose correction included the proportional term."""
+        coefficient = old_data.get("coefficient")
+        return {
+            "coefficient": float(coefficient) if isinstance(coefficient, int | float) else 0.0,
+            "coefficient_changed_at": None,
+            "samples": [],
+        }
+
+
+def curve_advisor_store(hass: HomeAssistant, entry_id: str) -> HeatingCurveAdvisorStore:
+    return HeatingCurveAdvisorStore(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.curve_advisor")
 
 
 @dataclass(frozen=True, slots=True)
 class HeatingCurveAdviceSample:
-    """Single observation of the sustained correction the PID applies on top of the curve."""
+    """Single observation of the PID integral on top of the curve."""
 
     shape: float
     timestamp: float
@@ -143,8 +157,8 @@ class ErrorHistory:
 class HeatingCurveAdvisor:
     """Recommend heating curve adjustments based on the sustained PID correction.
 
-    A well-tuned curve makes the PID output close to zero, so the correction the
-    controller keeps applying on top of the curve is the direct measure of how far the
+    A well-tuned curve keeps the PID integral close to zero, so the integral the
+    controller holds on top of the curve is the direct measure of how far the
     coefficient is off. Since the curve value is base + (coefficient / 4) * shape, each
     sample implies a coefficient delta of 4 * correction / shape.
 

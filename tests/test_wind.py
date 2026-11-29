@@ -4,7 +4,9 @@ from datetime import date
 from typing import TYPE_CHECKING
 
 import pytest
+from homeassistant.helpers.storage import Store
 
+from custom_components.sat.const import DOMAIN
 from custom_components.sat.wind import WindHistory, WindMonitor, WindReading
 from custom_components.sat.wind_sensitivity import (
     WindDay,
@@ -183,5 +185,21 @@ async def test_monitor_drops_days_past_retention_and_restores_from_storage(
     assert len(monitor.days) == 1
 
     monitor.update([], date(2026, 1, 10))
+
+    assert monitor.days == []
+
+
+async def test_monitor_drops_days_implied_with_the_proportional_term(
+    hass: HomeAssistant,
+) -> None:
+    await Store(hass, 1, f"{DOMAIN}.entry.wind_sensitivity").async_save(
+        {
+            "days": [
+                {"date": "2026-01-01", "wind_speed": 5.0, "coefficient": 2.0, "sample_count": 99}
+            ]
+        }
+    )
+    monitor = WindSensitivityMonitor()
+    await monitor.async_added_to_hass(hass, "entry")
 
     assert monitor.days == []

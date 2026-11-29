@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import combinations
 from statistics import median
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, TypedDict, override
 
 from homeassistant.helpers.storage import Store
 
@@ -15,11 +15,13 @@ from .const import DOMAIN
 from .helpers import clamp
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
 
-STORAGE_VERSION = 1
+STORAGE_VERSION = 2
 
 WIND_SENSITIVITY_UPDATE_INTERVAL = timedelta(hours=1)
 WIND_SENSITIVITY_RETENTION_DAYS = 120
@@ -41,8 +43,17 @@ class WindSensitivityData(TypedDict):
     days: list[WindDayData]
 
 
-def wind_sensitivity_store(hass: HomeAssistant, entry_id: str) -> Store[WindSensitivityData]:
-    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.wind_sensitivity")
+class WindSensitivityStore(Store[WindSensitivityData]):
+    @override
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: Mapping[str, object]
+    ) -> WindSensitivityData:
+        """Drop the days of version 1, implied from a correction with the proportional term."""
+        return {"days": []}
+
+
+def wind_sensitivity_store(hass: HomeAssistant, entry_id: str) -> WindSensitivityStore:
+    return WindSensitivityStore(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.wind_sensitivity")
 
 
 @dataclass(frozen=True, slots=True)

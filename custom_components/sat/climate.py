@@ -1405,7 +1405,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             return
 
         self._curve_advice_sample = HeatingCurveAdviceSample(
-            shape=shape, timestamp=now, correction=self.pid.output, wind=self.current_wind
+            shape=shape, timestamp=now, correction=self.pid.integral, wind=self.current_wind
         )
         self.curve_advisor.record(self._curve_advice_sample)
 
