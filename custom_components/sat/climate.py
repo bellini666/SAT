@@ -1127,14 +1127,14 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         if old_state is None and (sensor_temperature_id := new_attrs.get(SENSOR_TEMPERATURE_ID)):
             self.async_track_sensor_temperature(sensor_temperature_id)
 
-        # If the state has changed or the old state is not available, update the PID controller
+        # A room change only moves the max error: the integral keeps its curve bias
         if (
             not old_state
             or new_state.state != old_state.state
             or new_attrs.get("temperature") != old_attrs.get("temperature")
             or is_heating_blocked(new_state) != is_heating_blocked(old_state)
         ):
-            self._async_control_pid(reset=True)
+            self._async_control_pid(force=True)
 
         # If the current temperature has changed, update the PID controller
         elif SENSOR_TEMPERATURE_ID not in new_attrs and new_attrs.get(
@@ -1206,7 +1206,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
             return
 
-    def _async_control_pid(self, *, reset: bool = False) -> None:
+    def _async_control_pid(self, *, reset: bool = False, force: bool = False) -> None:
         """Control the PID controller."""
         self._async_update_sensor_values()
 
@@ -1251,7 +1251,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 self.areas.pids.update()
 
                 if self.heating_curve.value is not None:
-                    self.pid.update(max_error, self.heating_curve.value)
+                    self.pid.update(max_error, self.heating_curve.value, force=force)
 
         elif max_error.value != self.pid.last_error:
             _LOGGER.debug(
