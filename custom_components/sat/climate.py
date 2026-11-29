@@ -631,13 +631,18 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                     old_state.attributes.get(ATTR_COEFFICIENT_DERIVATIVE),
                 )
 
-            if old_state.attributes.get(ATTR_ROOMS):
-                self._rooms = old_state.attributes.get(ATTR_ROOMS)
-            else:
-                await self._async_update_rooms_from_climates()
+            restored_rooms = old_state.attributes.get(ATTR_ROOMS) or {}
+            self._rooms = {
+                **await self._async_room_targets_from_climates(),
+                **{
+                    entity_id: restored_rooms[entity_id]
+                    for entity_id in self.areas.items()
+                    if entity_id in restored_rooms
+                },
+            }
         else:
             if self._rooms is None:
-                await self._async_update_rooms_from_climates()
+                self._rooms = await self._async_room_targets_from_climates()
 
             if self.native_target_temperature is None:
                 self._attr_native_target_temperature = float(self._presets[PRESET_HOME])
@@ -1336,9 +1341,9 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
         await self._coordinator.async_set_control_max_relative_modulation(relative_modulation_value)
 
-    async def _async_update_rooms_from_climates(self) -> None:
-        """Update the temperature setpoint for each room based on its climate entity."""
-        self._rooms = {}
+    async def _async_room_targets_from_climates(self) -> dict[str, float]:
+        """Return the temperature setpoint of each room from its climate entity."""
+        rooms: dict[str, float] = {}
 
         # Iterate through each climate entity
         for entity_id in self.areas.items():
@@ -1351,10 +1356,11 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             # Retrieve the target temperature from the climate entity's attributes
             target_temperature = state.attributes.get("temperature")
 
-            # If the target temperature exists, store it in the _rooms dictionary
-            # with the climate entity as the key
+            # If the target temperature exists, store it with the climate entity as the key
             if target_temperature is not None:
-                self._rooms[entity_id] = float(target_temperature)
+                rooms[entity_id] = float(target_temperature)
+
+        return rooms
 
     async def _async_backfill_curve_advisor_wind(self, _now: datetime) -> None:
         """Fill in the wind speed of advisor samples recorded without one from the recorder."""

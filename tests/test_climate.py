@@ -7,7 +7,12 @@ import pytest
 from homeassistant.components.climate import PRESET_AWAY, HVACMode
 from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
 from homeassistant.components.template import DOMAIN as TEMPLATE_DOMAIN
-from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from homeassistant.core import State
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    mock_restore_cache,
+)
 
 from custom_components.sat.config_flow import SatFlowHandler
 from custom_components.sat.const import (
@@ -386,6 +391,30 @@ async def test_rooms_attribute_follows_the_room_targets(hass: HomeAssistant) -> 
     await hass.async_block_till_done()
 
     assert entry.runtime_data.climate.extra_state_attributes["rooms"] == {ROOM: 22.0}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_restored_room_targets_follow_the_configured_rooms(hass: HomeAssistant) -> None:
+    hass.states.async_set(ROOM, HVACMode.HEAT, {"temperature": 22.0, "current_temperature": 20.0})
+    hass.states.async_set(
+        "climate.new_room", HVACMode.HEAT, {"temperature": 20.0, "current_temperature": 20.0}
+    )
+    mock_restore_cache(
+        hass,
+        [
+            State(
+                "climate.mock_title",
+                HVACMode.HEAT,
+                {"temperature": 21.0, "rooms": {ROOM: 19.0, "climate.removed_room": 21.0}},
+            )
+        ],
+    )
+    entry = await setup_rooms(hass, {CONF_ROOMS: [ROOM, "climate.new_room"]})
+
+    assert entry.runtime_data.climate.extra_state_attributes["rooms"] == {
+        ROOM: 19.0,
+        "climate.new_room": 20.0,
+    }
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
