@@ -319,6 +319,25 @@ async def test_unblocking_a_room_restores_its_error(hass: HomeAssistant) -> None
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_unblocking_a_room_applies_its_demand_without_the_setpoint_filter(
+    hass: HomeAssistant,
+) -> None:
+    hass.states.async_set(ROOM, HVACMode.HEAT, {**HEATING_ROOM, "heating_blocked_by": "startup"})
+    entry = await setup_rooms(hass)
+    climate = entry.runtime_data.climate
+    await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await climate.async_control_heating_loop()
+
+    hass.states.async_set(ROOM, HVACMode.HEAT, {**HEATING_ROOM, "heating_blocked_by": None})
+    await hass.async_block_till_done()
+    await climate.async_control_heating_loop()
+
+    assert climate._calculated_setpoint == climate.requested_setpoint
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_room_without_a_reading_gives_the_pid_no_measurement(hass: HomeAssistant) -> None:
     hass.states.async_set(ROOM, HVACMode.HEAT, {"hvac_action": "heating", "temperature": 23.0})
     entry = await setup_rooms(hass)

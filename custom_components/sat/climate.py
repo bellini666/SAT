@@ -1254,6 +1254,9 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             if self.heating_curve.value is not None and (
                 force or self._coordinator.boiler_temperature is not None
             ):
+                if force and max_error.value != self.pid.last_error:
+                    self._calculated_setpoint = None
+
                 self.pid.update(max_error, self.heating_curve.value, force=force)
 
         elif max_error.value != self.pid.last_error:

@@ -108,7 +108,6 @@ class PID:
 
         :param error: The max error between all the target and current temperatures.
         :param heating_curve_value: The current heating curve value.
-        :param force: Apply the error even within the minimum sample time.
         """
         time_elapsed = seconds_since(self._last_updated)
 
