@@ -687,6 +687,14 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         """Reset the integral part of the PID controllers."""
         self.pid.reset()
         self.areas.pids.reset()
+        _LOGGER.info("Reset the PID integral.")
+        self.async_write_ha_state()
+
+    async def async_clear_curve_advisor(self) -> None:
+        """Drop the samples the heating curve advisor has recorded."""
+        self.curve_advisor.clear()
+        _LOGGER.info("Cleared the heating curve advisor samples.")
+        self.async_write_ha_state()
 
     async def async_set_pulse_width_modulation(self, *, enabled: bool) -> None:
         """Enable or disable Pulse Width Modulation."""
@@ -1061,6 +1069,10 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         if (temperature := new_state.attributes.get("temperature")) is None:
             return
 
+        # A reconnecting thermostat reports its own stored setpoint, which is not a user change
+        if old_state.attributes.get("temperature") is None and old_state.state == new_state.state:
+            return
+
         if (
             old_state.state != new_state.state
             or old_state.attributes.get("temperature") != temperature
@@ -1211,9 +1223,20 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
             return
 
+    def _hold_integrals_without_demand(self) -> None:
+        held = (
+            self.hvac_mode != HVACMode.HEAT
+            or self._coordinator.hot_water_active
+            or not self.valves_open
+        )
+
+        self.pid.integral_held = held
+        self.areas.pids.hold_integral(held=held)
+
     def _async_control_pid(self, *, reset: bool = False, force: bool = False) -> None:
         """Control the PID controller."""
         self._async_update_sensor_values()
+        self._hold_integrals_without_demand()
 
         # We can't continue if we don't have a valid outside temperature
         outside_temperature = self.current_outside_temperature
@@ -1413,6 +1436,9 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             or now - target_changed_at < HEATING_CURVE_SETTLE_SECONDS
             or now - self._curve_target_changed_at < HEATING_CURVE_SETTLE_SECONDS
             or (shape := self.heating_curve.shape) is None
+            # A clamped integral hides how much correction the house actually needs
+            or (curve := self.heating_curve.value) is None
+            or abs(self.pid.integral) >= curve
         ):
             return
 
@@ -1627,6 +1653,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
             # Apply an error change that arrived inside the sample time,
             # then control the integral (if exceeded the time limit)
+            self._hold_integrals_without_demand()
             if self._coordinator.boiler_temperature is not None:
                 self.areas.pids.update()
 

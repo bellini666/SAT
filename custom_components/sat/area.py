@@ -189,6 +189,10 @@ class Areas:
                 if area.error is not None and area.heating_curve.value is not None:
                     area.pid.update(area.error, area.heating_curve.value)
 
+        def hold_integral(self, *, held: bool) -> None:
+            for area in self.areas:
+                area.pid.integral_held = held
+
         def reset(self) -> None:
             """Reset PID controllers for all areas."""
             for area in self.areas:

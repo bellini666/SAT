@@ -382,6 +382,107 @@ async def test_thermostat_without_a_setpoint_keeps_the_target(hass: HomeAssistan
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_a_reconnecting_thermostat_does_not_override_the_target(
+    hass: HomeAssistant,
+) -> None:
+    hass.states.async_set("climate.thermostat", HVACMode.HEAT, {"temperature": None})
+    entry = await setup_rooms(hass, {CONF_THERMOSTAT: "climate.thermostat"})
+    climate = entry.runtime_data.climate
+    await climate.async_set_target_temperature(22.0)
+
+    hass.states.async_set("climate.thermostat", HVACMode.HEAT, {"temperature": 23.0})
+    await hass.async_block_till_done()
+
+    assert climate.native_target_temperature == 22.0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_thermostat_switched_to_heat_applies_its_setpoint(hass: HomeAssistant) -> None:
+    hass.states.async_set("climate.thermostat", HVACMode.AUTO, {"temperature": None})
+    entry = await setup_rooms(hass, {CONF_THERMOSTAT: "climate.thermostat"})
+    climate = entry.runtime_data.climate
+    await climate.async_set_target_temperature(22.0)
+
+    hass.states.async_set("climate.thermostat", HVACMode.HEAT, {"temperature": 23.0})
+    await hass.async_block_till_done()
+
+    assert climate.native_target_temperature == 23.0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def refresh_sensors(hass: HomeAssistant) -> None:
+    hass.states.async_set("sensor.test_inside_sensor", "20.9", force_update=True)
+    hass.states.async_set("sensor.test_outside_sensor", "9.9", force_update=True)
+
+
+async def run_at_the_deadband_edge(
+    climate: SatClimate,
+    coordinator: SatFakeCoordinator,
+    freezer: FrozenDateTimeFactory,
+    hours: int,
+) -> None:
+    await coordinator.async_set_boiler_temperature(40)
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+
+    for _ in range(hours * 6):
+        freezer.tick(timedelta(minutes=10))
+        refresh_sensors(climate.hass)
+        await climate.async_control_heating_loop()
+
+
+async def test_integral_is_held_while_no_valves_are_open(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    hass.states.async_set("climate.radiator", HVACMode.HEAT, IDLE_RADIATOR)
+    entry = await setup_rooms(hass, {CONF_RADIATORS: ["climate.radiator"], CONF_ROOMS: []})
+    climate = entry.runtime_data.climate
+    await run_at_the_deadband_edge(climate, entry.runtime_data.coordinator, freezer, hours=6)
+
+    assert climate.max_error.value == 0.1
+    assert climate.valves_open is False
+    assert climate.pid.integral == 0.0
+
+    hass.states.async_set(
+        "climate.radiator", HVACMode.HEAT, {**IDLE_RADIATOR, "hvac_action": "heating"}
+    )
+    await hass.async_block_till_done()
+    await climate.async_control_heating_loop()
+    freezer.tick(timedelta(seconds=301))
+    refresh_sensors(hass)
+    await climate.async_control_heating_loop()
+
+    assert climate.pid.integral == pytest.approx(climate.pid.ki * 0.1 * 301, abs=1e-3)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_integral_is_held_while_hot_water_runs(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await setup_rooms(hass, {CONF_ROOMS: []})
+    climate = entry.runtime_data.climate
+    coordinator = entry.runtime_data.coordinator
+    monkeypatch.setattr(type(coordinator), "hot_water_active", property(lambda _self: True))
+
+    await run_at_the_deadband_edge(climate, coordinator, freezer, hours=2)
+
+    assert climate.valves_open is True
+    assert climate.pid.integral == 0.0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_integral_builds_at_the_deadband_edge_with_demand(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await setup_rooms(hass, {CONF_ROOMS: []})
+    climate = entry.runtime_data.climate
+
+    await run_at_the_deadband_edge(climate, entry.runtime_data.coordinator, freezer, hours=2)
+
+    assert climate.pid.integral > 0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_rooms_attribute_follows_the_room_targets(hass: HomeAssistant) -> None:
     hass.states.async_set(ROOM, HVACMode.HEAT, {"temperature": 21.0, "current_temperature": 20.0})
     entry = await setup_rooms(hass)

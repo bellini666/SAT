@@ -114,6 +114,35 @@ def test_integral_is_held_outside_the_deadband(freezer: FrozenDateTimeFactory) -
     assert pid.integral == held
 
 
+def test_a_held_integral_does_not_change(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(ki=0.001)
+    step(pid, freezer, 0.05, seconds=30.0)
+    before = pid.integral
+    pid.integral_held = True
+
+    for error in (0.1, 0.08, 0.1):
+        step(pid, freezer, error, seconds=3600.0)
+        pid.update_integral(Error(SENSOR, error, TARGET - error), heating_curve_value=40.0)
+
+    assert pid.integral == before
+
+
+def test_a_released_integral_does_not_catch_up_on_the_held_time(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(ki=0.001)
+    pid.integral_held = True
+    step(pid, freezer, 0.1, seconds=30.0)
+    freezer.tick(timedelta(hours=6))
+    pid.update_integral(Error(SENSOR, 0.1, TARGET - 0.1), heating_curve_value=40.0)
+
+    pid.integral_held = False
+    freezer.tick(timedelta(seconds=301))
+    pid.update_integral(Error(SENSOR, 0.1, TARGET - 0.1), heating_curve_value=40.0)
+
+    assert pid.integral == pytest.approx(0.001 * 0.1 * 301, abs=1e-3)
+
+
 def test_a_restored_pid_does_not_spread_the_downtime_change_over_one_sample(
     freezer: FrozenDateTimeFactory,
 ) -> None:

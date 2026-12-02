@@ -157,6 +157,26 @@ async def test_unloading_saves_every_recorded_sample(
     assert len(hass_storage[f"{DOMAIN}.{entry.entry_id}.curve_advisor"]["data"]["samples"]) == 2
 
 
+async def test_clearing_the_advisor_drops_the_saved_samples(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await setup_entry(hass)
+    climate = entry.runtime_data.climate
+    await heat_steadily(climate, entry.runtime_data.coordinator, freezer)
+    await tick(climate, freezer)
+    assert climate.curve_advisor.advice.sample_count == 1
+
+    await hass.services.async_call(
+        DOMAIN, "clear_curve_advisor", {"entity_id": climate.entity_id}, blocking=True
+    )
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert climate.curve_advisor.advice.sample_count == 0
+    assert hass_storage[f"{DOMAIN}.{entry.entry_id}.curve_advisor"]["data"]["samples"] == []
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_steady_sampling_saves_while_running(
     hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
 ) -> None:
@@ -210,6 +230,17 @@ async def hot_water_runs(
     monkeypatch.setattr(type(coordinator), "hot_water_active", property(lambda _self: True))
 
 
+async def integral_is_clamped(
+    _hass: HomeAssistant,
+    climate: SatClimate,
+    _coordinator: SatFakeCoordinator,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    curve = climate.heating_curve.value
+    assert curve is not None
+    climate.pid._integral = curve
+
+
 async def heating_is_off(
     _hass: HomeAssistant,
     climate: SatClimate,
@@ -226,6 +257,7 @@ async def heating_is_off(
         target_just_changed,
         sun_is_up,
         hot_water_runs,
+        integral_is_clamped,
         heating_is_off,
     ],
     ids=lambda block: block.__name__,

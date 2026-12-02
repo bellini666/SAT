@@ -82,6 +82,8 @@ class PID:
             max(sample_time_limit, 1) if sample_time_limit is not None else None
         )
 
+        self.integral_held: bool = False
+
         self.reset()
 
     def reset(self) -> None:
@@ -174,6 +176,12 @@ class PID:
         :param heating_curve_value: The current value of the heating curve.
         :param force: Force an update even if the integral time limit has not been reached.
         """
+        # Without demand the error carries no information, and the closed period must not
+        # turn into one large delta_time once demand returns
+        if self.integral_held:
+            self._last_interval_updated = monotonic()
+            return
+
         # Reset the time if we just entered deadband
         if abs(self.last_error) > self._deadband >= abs(error.value):
             self._last_interval_updated = monotonic()

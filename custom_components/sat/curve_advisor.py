@@ -213,6 +213,14 @@ class HeatingCurveAdvisor:
             self._saved_at = sample.timestamp
             self._store.async_delay_save(self._data_to_save)
 
+    def clear(self) -> None:
+        """Drop every recorded sample."""
+        self._samples.clear()
+        self._advice = None
+
+        if self._store is not None:
+            self._store.async_delay_save(self._data_to_save)
+
     def _settling(self, now: float) -> bool:
         return (
             self._coefficient_changed_at is not None

@@ -312,3 +312,86 @@ async def test_a_restored_unavailable_state_does_not_count_as_a_reading(
     assert get_state(hass, PRESSURE_HEALTH).state != STATE_ON
     assert ir.async_get(hass).async_get_issue(DOMAIN, f"boiler_pressure_{ENTRY_ID}") is None
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def cool_down(start: float, end: float, minutes: int) -> list[tuple[float | None, float]]:
+    return [(round(start - (start - end) * i / minutes, 3), 40.0) for i in range(minutes)]
+
+
+async def test_pressure_health_ignores_a_cool_down_sawtooth(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, coordinator = await setup_entry(hass)
+    await feed(hass, freezer, coordinator, [(1.8, 40.0)] * 120, 60)
+
+    for _ in range(4):
+        await feed(hass, freezer, coordinator, [(2.2, 40.0)] * 90, 60)
+        for reading in cool_down(2.2, 1.8, 60) + [(1.8, 40.0)] * 60:
+            await feed(hass, freezer, coordinator, [reading], 60)
+            assert get_state(hass, PRESSURE_HEALTH).state == STATE_OFF
+
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"boiler_pressure_{ENTRY_ID}") is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_pressure_health_flags_a_drop_below_the_cooled_pressure(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, coordinator = await setup_entry(hass)
+    await feed(hass, freezer, coordinator, [(1.8, 40.0)] * 120, 60)
+
+    await feed(hass, freezer, coordinator, cool_down(1.8, 1.2, 60) + [(1.2, 40.0)] * 10, 60)
+
+    assert get_state(hass, PRESSURE_HEALTH).state == STATE_ON
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_restored_cooled_pressure_still_hides_a_cool_down(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    now = dt_util.utcnow().timestamp()
+    mock_restore_cache(
+        hass,
+        [
+            State(
+                PRESSURE_HEALTH,
+                STATE_OFF,
+                {
+                    "last_seen_pressure_timestamp": now,
+                    "smoothed_pressure": 2.2,
+                    "hourly_minima": [[now - now % 3600 - 7200, 1.8]],
+                },
+            )
+        ],
+    )
+    entry, coordinator = await setup_entry(hass)
+
+    for reading in cool_down(2.2, 1.8, 60) + [(1.8, 40.0)] * 60:
+        await feed(hass, freezer, coordinator, [reading], 60)
+        assert get_state(hass, PRESSURE_HEALTH).state == STATE_OFF
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_restored_pressure_problem_stays_on(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    mock_restore_cache(
+        hass,
+        [
+            State(
+                PRESSURE_HEALTH,
+                STATE_ON,
+                {"last_seen_pressure_timestamp": 0.0, "smoothed_pressure": 0.5},
+            )
+        ],
+    )
+    entry, coordinator = await setup_entry(hass)
+    assert get_state(hass, PRESSURE_HEALTH).state == STATE_ON
+
+    await feed(hass, freezer, coordinator, [(0.5, 40.0)], 30)
+    assert get_state(hass, PRESSURE_HEALTH).state == STATE_ON
+
+    await feed(hass, freezer, coordinator, [(1.8, 40.0)] * 400, 30)
+    assert get_state(hass, PRESSURE_HEALTH).state == STATE_OFF
+    assert await hass.config_entries.async_unload(entry.entry_id)
