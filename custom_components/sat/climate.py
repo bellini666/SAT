@@ -687,13 +687,12 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         """Reset the integral part of the PID controllers."""
         self.pid.reset()
         self.areas.pids.reset()
-        _LOGGER.info("Reset the PID integral.")
         self.async_write_ha_state()
 
     async def async_clear_curve_advisor(self) -> None:
         """Drop the samples the heating curve advisor has recorded."""
         self.curve_advisor.clear()
-        _LOGGER.info("Cleared the heating curve advisor samples.")
+        self._update_wind_sensitivity()
         self.async_write_ha_state()
 
     async def async_set_pulse_width_modulation(self, *, enabled: bool) -> None:
@@ -1069,7 +1068,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         if (temperature := new_state.attributes.get("temperature")) is None:
             return
 
-        # A reconnecting thermostat reports its own stored setpoint, which is not a user change
+        # A setpoint reappearing in the same mode is the thermostat reconnecting with its stored
+        # value; a real change made in that same update is missed until the next one
         if old_state.attributes.get("temperature") is None and old_state.state == new_state.state:
             return
 
@@ -1231,7 +1231,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         )
 
         self.pid.integral_held = held
-        self.areas.pids.hold_integral(held=held)
+        for area in self.areas.pids.areas:
+            area.pid.integral_held = held
 
     def _async_control_pid(self, *, reset: bool = False, force: bool = False) -> None:
         """Control the PID controller."""

@@ -62,6 +62,7 @@ PRESSURE_PROBLEM_CONFIRMATION_SECONDS = 120
 PRESSURE_DROP_RATE_MIN_WINDOW_SECONDS = 1800
 PRESSURE_DROP_RATE_MINIMUM_SAMPLES = 3
 PRESSURE_FLOOR_WINDOW_SECONDS = 86400
+PRESSURE_REFILL_RISE_BAR = 0.2
 
 
 async def async_setup_entry(
@@ -437,6 +438,7 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
         self._problem_first_detected: float | None = None
         self._pressure_samples: deque[PressureSample] = deque()
         self._hourly_minima: deque[tuple[float, float]] = deque()
+        self._lowest_since_flame_off: float | None = None
 
     @override
     async def async_will_remove_from_hass(self) -> None:
@@ -450,10 +452,12 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
             now = dt_util.utcnow().timestamp()
             self._last_seen_pressure = now
             self._smoothed_pressure = float_value(last_state.attributes.get("smoothed_pressure"))
-            self._hourly_minima = deque(
-                (float(hour), float(pressure))
-                for hour, pressure in last_state.attributes.get("hourly_minima") or []
-            )
+            for entry in last_state.attributes.get("hourly_minima") or []:
+                match entry:
+                    case [raw_hour, raw_pressure] if (
+                        hour := float_value(raw_hour)
+                    ) is not None and (pressure := float_value(raw_pressure)) is not None:
+                        self._hourly_minima.append((hour, pressure))
 
             if last_state.state == STATE_ON:
                 self._attr_is_on = True
@@ -528,6 +532,19 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
         while now - self._pressure_samples[0].timestamp > window:
             self._pressure_samples.popleft()
 
+        # With the flame off, heating cannot raise the pressure, so a rise means a refill
+        # and the lows from before it no longer describe the system
+        if self._coordinator.flame_active:
+            self._lowest_since_flame_off = None
+        elif (
+            self._lowest_since_flame_off is None
+            or self._smoothed_pressure < self._lowest_since_flame_off
+        ):
+            self._lowest_since_flame_off = self._smoothed_pressure
+        elif self._smoothed_pressure - self._lowest_since_flame_off >= PRESSURE_REFILL_RISE_BAR:
+            self._hourly_minima.clear()
+            self._lowest_since_flame_off = self._smoothed_pressure
+
         hour = now - now % 3600
         if self._hourly_minima and self._hourly_minima[-1][0] == hour:
             self._hourly_minima[-1] = (
@@ -537,7 +554,7 @@ class SatPressureHealthSensor(SatEntity, RestoreEntity, BinarySensorEntity):
         else:
             self._hourly_minima.append((hour, self._smoothed_pressure))
 
-        while now - self._hourly_minima[0][0] > PRESSURE_FLOOR_WINDOW_SECONDS:
+        while now - self._hourly_minima[0][0] > window + PRESSURE_FLOOR_WINDOW_SECONDS:
             self._hourly_minima.popleft()
 
         if self._drop_rate_suspended_until is not None:

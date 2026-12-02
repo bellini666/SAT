@@ -19,6 +19,7 @@ from custom_components.sat.boiler_health import (
     PressureDay,
 )
 from custom_components.sat.const import DOMAIN
+from custom_components.sat.coordinator import DeviceState
 from custom_components.sat.fake import SatFakeCoordinator
 from tests.const import DEFAULT_USER_DATA
 
@@ -325,7 +326,9 @@ async def test_pressure_health_ignores_a_cool_down_sawtooth(
     await feed(hass, freezer, coordinator, [(1.8, 40.0)] * 120, 60)
 
     for _ in range(4):
+        await coordinator.async_set_heater_state(DeviceState.ON)
         await feed(hass, freezer, coordinator, [(2.2, 40.0)] * 90, 60)
+        await coordinator.async_set_heater_state(DeviceState.OFF)
         for reading in cool_down(2.2, 1.8, 60) + [(1.8, 40.0)] * 60:
             await feed(hass, freezer, coordinator, [reading], 60)
             assert get_state(hass, PRESSURE_HEALTH).state == STATE_OFF
@@ -346,6 +349,19 @@ async def test_pressure_health_flags_a_drop_below_the_cooled_pressure(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_pressure_health_flags_a_leak_after_a_refill(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, coordinator = await setup_entry(hass)
+    await feed(hass, freezer, coordinator, [(1.0, 40.0)] * 120, 60)
+    await feed(hass, freezer, coordinator, [(1.8, 40.0)] * 180, 60)
+
+    await feed(hass, freezer, coordinator, cool_down(1.8, 1.2, 90) + [(1.2, 40.0)] * 10, 60)
+
+    assert get_state(hass, PRESSURE_HEALTH).state == STATE_ON
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_a_restored_cooled_pressure_still_hides_a_cool_down(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -359,7 +375,7 @@ async def test_a_restored_cooled_pressure_still_hides_a_cool_down(
                 {
                     "last_seen_pressure_timestamp": now,
                     "smoothed_pressure": 2.2,
-                    "hourly_minima": [[now - now % 3600 - 7200, 1.8]],
+                    "hourly_minima": [[now - now % 3600 - 7200, 1.8], [1.0, None], "x", [2.0]],
                 },
             )
         ],

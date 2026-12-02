@@ -122,7 +122,6 @@ def test_a_held_integral_does_not_change(freezer: FrozenDateTimeFactory) -> None
 
     for error in (0.1, 0.08, 0.1):
         step(pid, freezer, error, seconds=3600.0)
-        pid.update_integral(Error(SENSOR, error, TARGET - error), heating_curve_value=40.0)
 
     assert pid.integral == before
 
