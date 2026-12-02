@@ -4,6 +4,12 @@ reset_integral:
       domain: climate
       integration: "sat"
 
+clear_curve_advisor:
+  target:
+    entity:
+      domain: climate
+      integration: "sat"
+
 pulse_width_modulation:
   target:
     entity:

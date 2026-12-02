@@ -176,6 +176,7 @@ OVERSHOOT_PROTECTION_SETPOINT = {
 
 # Services
 SERVICE_RESET_INTEGRAL = "reset_integral"
+SERVICE_CLEAR_CURVE_ADVISOR = "clear_curve_advisor"
 SERVICE_PULSE_WIDTH_MODULATION = "pulse_width_modulation"
 
 
