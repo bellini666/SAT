@@ -456,6 +456,39 @@ async def test_integral_is_held_while_no_valves_are_open(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.parametrize("reporting", [True, False], ids=["thermostats on", "thermostats off"])
+async def test_integral_falls_while_the_valves_close_over_target(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, reporting: bool
+) -> None:
+    mode = HVACMode.HEAT if reporting else HVACMode.OFF
+    hass.states.async_set("climate.radiator", mode, IDLE_RADIATOR)
+    hass.states.async_set(ROOM, mode, {"temperature": 21.0, "current_temperature": 21.15})
+    entry = await setup_rooms(hass, {CONF_RADIATORS: ["climate.radiator"]})
+    climate = entry.runtime_data.climate
+    area = climate.areas.get(ROOM)
+    assert area is not None
+    await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
+    await climate.async_set_target_temperature(21.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    climate.pid.restore(State(climate.entity_id, HVACMode.HEAT, {"integral": 3.0}))
+
+    ticks = 12
+    for _ in range(ticks):
+        freezer.tick(timedelta(minutes=10))
+        hass.states.async_set("sensor.test_inside_sensor", "21.15", force_update=True)
+        await climate.async_control_heating_loop()
+
+    assert climate.valves_open is False
+    assert climate.max_error.value == pytest.approx(-0.15)
+    if reporting:
+        fall = climate.pid.ki * 0.1 * ticks * 600
+        assert climate.pid.integral == pytest.approx(3.0 - fall, abs=0.05)
+        assert area.pid.integral < 0
+    else:
+        assert climate.pid.integral == 3.0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_integral_is_held_while_hot_water_runs(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

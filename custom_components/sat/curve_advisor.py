@@ -1,4 +1,4 @@
-"""Recommend a heating curve coefficient from the correction the PID keeps applying."""
+"""Recommend a heating curve coefficient from the bias the PID integral holds."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass, replace
 from statistics import median
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict, override
 
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -47,6 +47,7 @@ MINIMUM_COEFFICIENT = 0.1
 MAXIMUM_COEFFICIENT = 12.0
 
 STORAGE_VERSION = 1
+STORAGE_MINOR_VERSION = 2
 STORAGE_SAVE_INTERVAL_SECONDS = 900.0
 
 
@@ -64,13 +65,33 @@ class HeatingCurveAdvisorData(TypedDict):
     samples: list[HeatingCurveAdviceSampleData]
 
 
-def curve_advisor_store(hass: HomeAssistant, entry_id: str) -> Store[HeatingCurveAdvisorData]:
-    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.curve_advisor")
+class HeatingCurveAdvisorStore(Store[HeatingCurveAdvisorData]):
+    @override
+    async def _async_migrate_func(
+        self,
+        old_major_version: int,
+        old_minor_version: int,
+        old_data: HeatingCurveAdvisorData,
+    ) -> HeatingCurveAdvisorData:
+        """Drop samples from before 1.2, which hold the whole PID output."""
+        if (old_major_version, old_minor_version) < (1, 2):
+            return {**old_data, "samples": []}
+
+        return old_data
+
+
+def curve_advisor_store(hass: HomeAssistant, entry_id: str) -> HeatingCurveAdvisorStore:
+    return HeatingCurveAdvisorStore(
+        hass,
+        STORAGE_VERSION,
+        f"{DOMAIN}.{entry_id}.curve_advisor",
+        minor_version=STORAGE_MINOR_VERSION,
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class HeatingCurveAdviceSample:
-    """Single observation of the sustained correction the PID applies on top of the curve."""
+    """Single observation of the PID integral, the sustained correction on top of the curve."""
 
     shape: float
     timestamp: float
@@ -143,10 +164,11 @@ class ErrorHistory:
 class HeatingCurveAdvisor:
     """Recommend heating curve adjustments based on the sustained PID correction.
 
-    A well-tuned curve makes the PID output close to zero, so the correction the
-    controller keeps applying on top of the curve is the direct measure of how far the
-    coefficient is off. Since the curve value is base + (coefficient / 4) * shape, each
-    sample implies a coefficient delta of 4 * correction / shape.
+    A well-tuned curve keeps the PID integral close to zero, so the bias the integral
+    holds on top of the curve is the direct measure of how far the coefficient is off.
+    The proportional term is left out: it reacts to the current error, not to the curve.
+    Since the curve value is base + (coefficient / 4) * shape, each sample implies a
+    coefficient delta of 4 * correction / shape.
 
     Samples are grouped per day so a single unusual day cannot dominate the outcome:
     every qualifying day yields one estimate, weighted by shape within the day, and the
@@ -192,7 +214,7 @@ class HeatingCurveAdvisor:
         _LOGGER.debug("Restored %d heating curve advisor samples.", len(self._samples))
 
     def record(self, sample: HeatingCurveAdviceSample) -> None:
-        """Record the correction the PID currently applies on top of the curve."""
+        """Record the bias the PID integral currently holds on top of the curve."""
         if sample.shape < RECOMMENDATION_MINIMUM_SHAPE or self._settling(sample.timestamp):
             return
 

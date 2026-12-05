@@ -137,6 +137,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
 
     from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import State
     from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
     from . import SatConfigEntry
@@ -921,31 +922,30 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         return self._wind.reading
 
     @property
+    def _reporting_climate_states(self) -> list[State]:
+        """Return the states of the controlled climates that are on and allowed to heat."""
+        states = []
+        for climate in self._radiators + self.areas.items():
+            state = self.hass.states.get(climate)
+            if (
+                state is None
+                or state.state in [STATE_UNKNOWN, STATE_UNAVAILABLE, HVACMode.OFF]
+                or is_heating_blocked(state)
+            ):
+                continue
+
+            states.append(state)
+
+        return states
+
+    @property
     def valves_open(self) -> bool:
         """Determine if any of the controlled climates have open valves."""
-        # Get the list of all controlled climates
-        climates = self._radiators + self.areas.items()
-
         # If there are no radiators, we can safely assume the valves are open
         if len(self._radiators) == 0:
             return True
 
-        # Iterate through each controlled thermostat
-        for climate in climates:
-            # Get the current state of the thermostat
-            state = self.hass.states.get(climate)
-
-            # If the thermostat is unavailable or has an unknown state, skip it
-            if state is None or state.state in [STATE_UNKNOWN, STATE_UNAVAILABLE]:
-                continue
-
-            # If the thermostat is turned off, skip it
-            if state.state == HVACMode.OFF:
-                continue
-
-            if is_heating_blocked(state):
-                continue
-
+        for state in self._reporting_climate_states:
             # If the thermostat reports that it is heating, we can assume the valves are open
             if state.attributes.get("hvac_action") == HVACAction.HEATING:
                 return True
@@ -1223,21 +1223,23 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
             return
 
-    def _hold_integrals_without_demand(self) -> None:
+    def _gate_integrals(self) -> None:
+        coasting = not self.valves_open
         held = (
             self.hvac_mode != HVACMode.HEAT
             or self._coordinator.hot_water_active
-            or not self.valves_open
+            # With no thermostat reporting, closed valves say nothing about the supply
+            or (coasting and not self._reporting_climate_states)
         )
 
-        self.pid.integral_held = held
-        for area in self.areas.pids.areas:
-            area.pid.integral_held = held
+        for pid in [self.pid, *(area.pid for area in self.areas.pids.areas)]:
+            pid.integral_held = held
+            pid.coasting = coasting
 
     def _async_control_pid(self, *, reset: bool = False, force: bool = False) -> None:
         """Control the PID controller."""
         self._async_update_sensor_values()
-        self._hold_integrals_without_demand()
+        self._gate_integrals()
 
         # We can't continue if we don't have a valid outside temperature
         outside_temperature = self.current_outside_temperature
@@ -1444,7 +1446,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             return
 
         self._curve_advice_sample = HeatingCurveAdviceSample(
-            shape=shape, timestamp=now, correction=self.pid.output, wind=self.current_wind
+            shape=shape, timestamp=now, correction=self.pid.integral, wind=self.current_wind
         )
         self.curve_advisor.record(self._curve_advice_sample)
 
@@ -1654,7 +1656,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
             # Apply an error change that arrived inside the sample time,
             # then control the integral (if exceeded the time limit)
-            self._hold_integrals_without_demand()
+            self._gate_integrals()
             if self._coordinator.boiler_temperature is not None:
                 self.areas.pids.update()
 

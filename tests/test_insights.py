@@ -135,7 +135,7 @@ async def test_steady_heating_records_a_sample_and_implies_a_coefficient(
     assert shape is not None
     assert climate.curve_advisor.advice.sample_count == 1
     assert climate.implied_curve_coefficient == pytest.approx(
-        climate.heating_curve.coefficient + 4 * climate.pid.output / shape, abs=0.01
+        climate.heating_curve.coefficient + 4 * climate.pid.integral / shape, abs=0.01
     )
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -353,6 +353,19 @@ async def test_a_sample_is_recorded_while_a_secondary_room_that_held_its_target_
     await tick(climate, freezer)
 
     assert climate.curve_advisor.advice.sample_count == 1
+
+
+async def test_a_sample_records_the_integral_not_the_proportional_term(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    climate = await heat_for_a_bedroom(hass, freezer)
+    climate.pid.restore(State(climate.entity_id, HVACMode.HEAT, {"integral": 4.0}))
+
+    await tick(climate, freezer)
+
+    assert climate.max_error.value == pytest.approx(0.2)
+    assert climate.pid.output > climate.pid.integral + 1
+    assert climate.curve_advisor.advice.median_correction == pytest.approx(4.0)
 
 
 async def test_no_sample_while_the_driving_room_has_no_reading(
