@@ -83,6 +83,7 @@ class PID:
         )
 
         self.integral_held: bool = False
+        self.coasting: bool = False
 
         self.reset()
 
@@ -176,19 +177,26 @@ class PID:
         :param heating_curve_value: The current value of the heating curve.
         :param force: Force an update even if the integral time limit has not been reached.
         """
-        # Without demand the error carries no information, and the closed period must not
-        # turn into one large delta_time once demand returns
-        if self.integral_held:
+        # Without demand the error carries no information, and a held period must not
+        # turn into one large delta_time once the integral moves again. Past two deadbands
+        # over target something besides the boiler heats the room (sun, cooking).
+        if self.integral_held or (self.coasting and not -2 * self._deadband <= error.value < 0):
             self._last_interval_updated = monotonic()
             return
 
-        # Reset the time if we just entered deadband
-        if abs(self.last_error) > self._deadband >= abs(error.value):
-            self._last_interval_updated = monotonic()
+        if not self.coasting:
+            # Reset the time if we just entered deadband
+            if abs(self.last_error) > self._deadband >= abs(error.value):
+                self._last_interval_updated = monotonic()
 
-        # Hold the integral outside the deadband so a short excursion keeps the learned bias
-        if abs(error.value) > self._deadband:
-            return
+            # Hold the integral outside the deadband so a short excursion keeps the learned bias
+            if abs(error.value) > self._deadband:
+                self._last_interval_updated = monotonic()
+                return
+
+        # Coasting above target means the supply was more than enough, the only signal that
+        # pulls the integral down; capped at the deadband to match the rate it builds with
+        value = max(error.value, -self._deadband)
 
         # Check the time limit for updating the integral term
         if not force and monotonic() - self._last_interval_updated < self._integral_time_limit:
@@ -196,7 +204,7 @@ class PID:
 
         # Update the integral value
         delta_time = seconds_since(self._last_interval_updated)
-        self._integral += self.ki * error.value * delta_time
+        self._integral += self.ki * value * delta_time
 
         # Clamp the integral value within the limit
         self._integral = min(self._integral, float(+heating_curve_value))

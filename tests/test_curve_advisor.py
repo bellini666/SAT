@@ -1,6 +1,6 @@
 """Tests for the heating curve advisor."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -180,6 +180,26 @@ async def test_samples_are_restored_for_the_same_coefficient(hass: HomeAssistant
 
     assert advisor.advice.sample_count == 1
     assert advisor.advice.median_correction == 3.0
+
+
+async def test_samples_holding_the_whole_pid_output_are_dropped(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    hass_storage["sat.entry.curve_advisor"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": "sat.entry.curve_advisor",
+        "data": {
+            "coefficient": 2.0,
+            "coefficient_changed_at": None,
+            "samples": [{"shape": SHAPE, "timestamp": START, "correction": 3.0}],
+        },
+    }
+
+    advisor = HeatingCurveAdvisor(2.0)
+    await advisor.async_added_to_hass(hass, "entry", START)
+
+    assert advisor.advice.sample_count == 0
 
 
 async def test_a_coefficient_change_drops_the_samples_and_lets_the_house_settle(

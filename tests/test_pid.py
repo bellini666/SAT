@@ -142,6 +142,73 @@ def test_a_released_integral_does_not_catch_up_on_the_held_time(
     assert pid.integral == pytest.approx(0.001 * 0.1 * 301, abs=1e-3)
 
 
+def run(
+    pid: PID, freezer: FrozenDateTimeFactory, error: float, seconds: int, *, coasting: bool
+) -> None:
+    pid.coasting = coasting
+    for _ in range(seconds // 60):
+        freezer.tick(timedelta(seconds=60))
+        pid.update_integral(Error(SENSOR, error, TARGET - error), heating_curve_value=40.0)
+
+
+def test_coasting_over_target_undoes_the_heating_at_the_deadband_edge(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(ki=0.001)
+    run(pid, freezer, 0.1, 300, coasting=False)
+    start = pid.integral
+
+    for _ in range(5):
+        run(pid, freezer, 0.1, 7200, coasting=False)
+        assert pid.integral == pytest.approx(start + 0.001 * 0.1 * 7200, abs=0.05)
+
+        run(pid, freezer, -0.2, 7200, coasting=True)
+        assert pid.integral == pytest.approx(start, abs=0.05)
+
+
+@pytest.mark.parametrize(
+    ("held", "error"),
+    [(False, 0.1), (False, -0.5), (True, -0.15)],
+    ids=["in the band below target", "far over target", "held"],
+)
+def test_coasting_without_a_supply_signal_keeps_the_integral(
+    freezer: FrozenDateTimeFactory, held: bool, error: float
+) -> None:
+    pid = create_pid(ki=0.001)
+    run(pid, freezer, 0.05, 600, coasting=False)
+    before = pid.integral
+    pid.integral_held = held
+
+    run(pid, freezer, error, 6 * 3600, coasting=True)
+
+    assert pid.integral == before
+
+
+def test_coasting_after_a_reheat_does_not_count_the_reheat(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(ki=0.001)
+    run(pid, freezer, -0.15, 3600, coasting=True)
+    before = pid.integral
+
+    run(pid, freezer, 2.0, 3 * 3600, coasting=False)
+    run(pid, freezer, 0.5, 3600, coasting=False)
+    run(pid, freezer, -0.15, 60, coasting=True)
+
+    assert pid.integral == pytest.approx(before, abs=1e-3)
+
+
+def test_coasting_does_not_catch_up_on_the_held_time(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(ki=0.001)
+    run(pid, freezer, 0.1, 6 * 3600, coasting=True)
+    assert pid.integral == 0.0
+
+    freezer.tick(timedelta(seconds=301))
+    pid.update_integral(Error(SENSOR, -0.15, TARGET + 0.15), heating_curve_value=40.0)
+
+    assert pid.integral == pytest.approx(-0.001 * 0.1 * 301, abs=1e-3)
+
+
 def test_a_restored_pid_does_not_spread_the_downtime_change_over_one_sample(
     freezer: FrozenDateTimeFactory,
 ) -> None:
