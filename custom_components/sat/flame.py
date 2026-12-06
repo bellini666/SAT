@@ -128,6 +128,8 @@ class Flame:
         self._burn_setpoint: float | None = None
         self._last_cut_short_peak_flow: float | None = None
         self._last_cut_short_setpoint: float | None = None
+        # End of a cut short burn and the overshoot to warn of (duration, peak flow, setpoint)
+        self._pending_cut_short: tuple[float, tuple[float, float, float] | None] | None = None
 
         # Stored states
         self._last_boiler_state: BoilerState | None = None
@@ -165,6 +167,12 @@ class Flame:
         self._has_completed_first_cycle = self._average_on_time_seconds is not None
         if self._burn_ended_monotonic is None and (ended := data.get("burn_ended")) is not None:
             self._burn_ended_monotonic = ended + offset
+        if self._pending_cut_short is None and (pending := data.get("pending_cut_short")):
+            ended, overshoot = pending
+            self._pending_cut_short = (
+                ended + offset,
+                None if overshoot is None else (overshoot[0], overshoot[1], overshoot[2]),
+            )
 
         def stored(key: str) -> list[tuple[float, Any]]:
             return [(ended + offset, value) for ended, value in data.get(key, [])]
@@ -197,6 +205,9 @@ class Flame:
             "burn_ended": None
             if self._burn_ended_monotonic is None
             else self._burn_ended_monotonic + offset,
+            "pending_cut_short": None
+            if self._pending_cut_short is None
+            else (self._pending_cut_short[0] + offset, self._pending_cut_short[1]),
             "cycle_end_times": [ended + offset for ended in self._cycle_end_times_window],
             "on_durations": [(ended + offset, value) for ended, value in self._on_durations_window],
             "on_deltas": [(ended + offset, value) for ended, value in self._on_deltas_window],
@@ -289,6 +300,38 @@ class Flame:
             self._pwm_state_updated_monotonic = now
         if boiler_state.hot_water_active:
             self._hot_water_seen_monotonic = now
+
+        # The boiler hands a heating burn over to hot water a few seconds after the flame goes out,
+        # so a genuine cut-out reaches the PWM early-off rule this much later
+        if self._pending_cut_short is not None:
+            ended, overshoot = self._pending_cut_short
+            if (
+                self._hot_water_seen_monotonic is not None
+                and 0 <= self._hot_water_seen_monotonic - ended <= self.HOT_WATER_LEAD_SECONDS
+            ):
+                self._pending_cut_short = None
+                self._pwm_burns_cut_short.append((ended, False))
+                _LOGGER.debug("The boiler ended a PWM burn to serve hot water.")
+            elif now - ended >= self.HOT_WATER_LEAD_SECONDS or (
+                previously_active and not currently_active
+            ):
+                self._pending_cut_short = None
+                self._pwm_burns_cut_short.append((ended, True))
+
+                if overshoot is not None:
+                    duration, peak_flow, setpoint = overshoot
+                    self._last_cut_short_peak_flow = peak_flow
+                    self._last_cut_short_setpoint = setpoint
+                    _LOGGER.warning(
+                        "The boiler stopped a PWM burn after %.0fs with the flow at %.1f°C "
+                        "against a %.1f°C setpoint; raise the overshoot protection value",
+                        duration,
+                        peak_flow,
+                        setpoint,
+                    )
+
+            if self._pending_cut_short is None and self._store:
+                self._store.async_delay_save(self._data_to_save)
 
         if previously_active and elapsed > 0.0:
             self._on_deltas_window.append((now, elapsed))
@@ -410,26 +453,22 @@ class Flame:
                     and duration < self._pwm_planned_on_seconds
                     and not lit_above_cut_out
                 )
-                self._pwm_burns_cut_short.append((now, cut_short))
-
-                if (
-                    cut_short
-                    and not self._burn_relit_warm
+                if not cut_short:
+                    self._pwm_burns_cut_short.append((now, False))
+                elif (
+                    not self._burn_relit_warm
                     and self._burn_peak_flow is not None
                     and self._burn_setpoint is not None
                     and self._burn_peak_flow > self._burn_setpoint + self.IGNITION_OVERSHOOT_MARGIN
                     and self._burn_peak_monotonic is not None
                     and now - self._burn_peak_monotonic <= self.IGNITION_CUT_OUT_SECONDS
                 ):
-                    self._last_cut_short_peak_flow = self._burn_peak_flow
-                    self._last_cut_short_setpoint = self._burn_setpoint
-                    _LOGGER.warning(
-                        "The boiler stopped a PWM burn after %.0fs with the flow at %.1f°C "
-                        "against a %.1f°C setpoint; raise the overshoot protection value",
-                        duration,
-                        self._burn_peak_flow,
-                        self._burn_setpoint,
+                    self._pending_cut_short = (
+                        now,
+                        (duration, self._burn_peak_flow, self._burn_setpoint),
                     )
+                else:
+                    self._pending_cut_short = (now, None)
 
             self._pwm_planned_on_seconds = None
 
