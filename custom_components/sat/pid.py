@@ -31,6 +31,9 @@ DERIVATIVE_WINDOW_MINIMUM_SECONDS = 900
 DERIVATIVE_WINDOW_MAXIMUM_SECONDS = 1800
 DERIVATIVE_WINDOW_SECONDS_PER_DEGREE = 12000
 
+# A warm-up drops at least one sensor step in this time; a slower error is a steady offset
+INTEGRAL_STALL_SECONDS = 2700
+
 
 class PID:
     """A proportional-integral-derivative (PID) controller."""
@@ -84,6 +87,8 @@ class PID:
 
         self.integral_held: bool = False
         self.coasting: bool = False
+        self.settling: bool = False
+        self.integral_paused: bool = False
 
         self.reset()
 
@@ -101,6 +106,7 @@ class PID:
         self._last_error: float = 0.0
         self._previous_error: float = 0.0
         self._last_heating_curve_value: float = 0.0
+        self._stall: tuple[float, float] | None = None
 
         # Reset integral and derivative
         self._integral: float = 0.0
@@ -152,6 +158,7 @@ class PID:
         self._integral = 0.0
         self._time_elapsed = 0.0
         self._raw_derivative = 0.0
+        self._stall = None
 
         self._last_error = error.value
         self._previous_error = error.value
@@ -177,6 +184,33 @@ class PID:
         :param heating_curve_value: The current value of the heating curve.
         :param force: Force an update even if the integral time limit has not been reached.
         """
+        # The stall clock runs while the error sits above the deadband with demand, and restarts
+        # each time the error moves by a sensor step (at least the deadband): down while it
+        # recovers, and up by more than one step for a new excursion. A one-step dither does not.
+        step = max(
+            self._sensor_steps.get(error.entity_id, DERIVATIVE_DEFAULT_SENSOR_STEP), self._deadband
+        )
+        if (
+            self.coasting
+            or self.settling
+            or error.value <= self._deadband
+            or (self.integral_held and not self.integral_paused)
+        ):
+            self._stall = None
+        elif self.integral_paused:
+            # Hot water borrows the boiler for minutes, so the clock pauses instead of restarting
+            if self._stall is not None:
+                self._stall = (
+                    self._stall[0] + monotonic() - self._last_interval_updated,
+                    self._stall[1],
+                )
+        elif (
+            self._stall is None
+            or round(self._stall[1] - error.value, 3) >= step
+            or round(error.value - self._stall[1], 3) > step
+        ):
+            self._stall = (monotonic(), error.value)
+
         # Without demand the error carries no information, and a held period must not
         # turn into one large delta_time once the integral moves again. Past two deadbands
         # over target something besides the boiler heats the room (sun, cooking).
@@ -189,14 +223,18 @@ class PID:
             if abs(self.last_error) > self._deadband >= abs(error.value):
                 self._last_interval_updated = monotonic()
 
-            # Hold the integral outside the deadband so a short excursion keeps the learned bias
-            if abs(error.value) > self._deadband:
+            # Hold the integral outside the deadband so a warm-up or a short excursion keeps the
+            # learned bias, unless the error stopped falling: a steady offset only the integral
+            # can remove
+            if abs(error.value) > self._deadband and (
+                self._stall is None or monotonic() - self._stall[0] < INTEGRAL_STALL_SECONDS
+            ):
                 self._last_interval_updated = monotonic()
                 return
 
         # Coasting above target means the supply was more than enough, the only signal that
-        # pulls the integral down; capped at the deadband to match the rate it builds with
-        value = max(error.value, -self._deadband)
+        # pulls the integral down; both directions are capped at the deadband edge rate
+        value = clamp(error.value, -self._deadband, self._deadband)
 
         # Check the time limit for updating the integral term
         if not force and monotonic() - self._last_interval_updated < self._integral_time_limit:
@@ -409,7 +447,9 @@ class PID:
     @property
     def integral_enabled(self) -> bool:
         """Return whether the updates of the integral are enabled."""
-        return abs(self._last_error) <= self._deadband
+        return abs(self._last_error) <= self._deadband or (
+            self._stall is not None and monotonic() - self._stall[0] >= INTEGRAL_STALL_SECONDS
+        )
 
     @property
     def derivative_enabled(self) -> bool:

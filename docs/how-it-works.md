@@ -34,6 +34,14 @@ A PID controller needs three settings, called gains. With **Automatic Gains** (o
 
 You can also turn Automatic Gains off and enter your own values in [Options](options.md#general). Only worth it if you know PID tuning.
 
+The integral part of the PID learns how far the heating curve is off. It changes in three cases:
+
+- A valve is open and the room is within 0.1 °C of its target.
+- A valve is open and the room has stayed more than 0.1 °C below target for 45 minutes without warming by one sensor step. It then learns at the same rate as at 0.1 °C below target.
+- Every valve is closed, every room is above target and the coolest is at most 0.2 °C over. The integral can only fall here.
+
+It holds for 30 minutes after a target change, while the boiler heats hot water, and while SAT or every thermostat is off. A room that warms more slowly than one sensor step in 45 minutes, such as one with slow underfloor heating, counts as stuck, so the integral learns during its warm-up.
+
 With several rooms, the [Heating Mode](options.md#general) decides which rooms SAT listens to.
 
 ## Low-load control

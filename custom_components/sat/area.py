@@ -7,7 +7,7 @@ from homeassistant.components.climate import HVACMode
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 
 from .const import CONF_ROOMS
-from .curve_advisor import ErrorHistory
+from .curve_advisor import HEATING_CURVE_SETTLE_SECONDS, ErrorHistory
 from .errors import Error, Errors
 from .helpers import float_value
 from .util import (
@@ -113,18 +113,25 @@ class Area:
     async def async_added_to_hass(self, hass: HomeAssistant) -> None:
         self._hass = hass
 
+    def track_target(self, now: float) -> bool:
+        """Record a target change and return whether the room is still settling after one."""
+        if (target := self.target_temperature) is not None and target != self._observed_target:
+            # The first target seen is the restored one, not a change
+            self.target_changed_at = now if self._observed_target is not None else 0.0
+            self._observed_target = target
+
+        return (
+            self.target_changed_at is not None
+            and now - self.target_changed_at < HEATING_CURVE_SETTLE_SECONDS
+        )
+
     async def async_control_heating_loop(self, _time: datetime | None = None) -> None:
         """Asynchronously control the heating loop."""
         if (error := self.error) is None or self.heating_curve.value is None:
             return
 
-        now = time()
-        if (target := self.target_temperature) != self._observed_target:
-            self._observed_target = target
-            self.target_changed_at = now
-
         if error.current is not None:
-            self.error_history.record(error.value, now)
+            self.error_history.record(error.value, time())
 
         # Control the integral (if exceeded the time limit)
         self.pid.update_integral(error, self.heating_curve.value)
