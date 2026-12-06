@@ -352,9 +352,10 @@ def ignition_spike(flame: Flame, freezer: FrozenDateTimeFactory, pwm_off_first: 
         flame.update(boiler_state(True, setpoint=40.0, flow=flow), PWM_ON)
         freezer.tick(timedelta(seconds=10))
 
-    flame.update(
-        boiler_state(False, setpoint=40.0, flow=43.0), PWM_OFF if pwm_off_first else PWM_ON
-    )
+    pwm = PWM_OFF if pwm_off_first else PWM_ON
+    flame.update(boiler_state(False, setpoint=40.0, flow=43.0), pwm)
+    freezer.tick(timedelta(seconds=Flame.HOT_WATER_LEAD_SECONDS))
+    flame.update(boiler_state(False, setpoint=40.0, flow=40.0), pwm)
 
 
 @pytest.mark.parametrize("pwm_off_first", [False, True], ids=["boiler_cut", "pwm_ended"])
@@ -423,9 +424,43 @@ def test_a_cut_out_seen_with_the_flow_after_it_still_warns(
             flame.update(boiler_state(True, setpoint=40.0, flow=flow), PWM_ON)
             freezer.tick(timedelta(seconds=5))
         flame.update(boiler_state(False, setpoint=40.0, flow=38.4), PWM_ON)
+        freezer.tick(timedelta(seconds=Flame.HOT_WATER_LEAD_SECONDS))
+        flame.update(boiler_state(False, setpoint=40.0, flow=36.0), PWM_ON)
 
     assert "raise the overshoot protection value" in caplog.text
     assert (flame.last_cut_short_peak_flow, flame.last_cut_short_setpoint) == (46.3, 40.0)
+
+
+@pytest.mark.parametrize(("hot_water_after", "cut_short"), [(5, False), (35, True)])
+def test_a_burn_handed_over_to_hot_water_is_not_cut_short(
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+    hot_water_after: int,
+    cut_short: bool,
+) -> None:
+    flame = Flame()
+    run_pwm_cycle(flame, freezer, 900)
+
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            flame.update(boiler_state(False, setpoint=40.0, flow=35.0), PWM_ON)
+            for flow in (35.0, 41.0, 46.5, 44.0):
+                flame.update(boiler_state(True, setpoint=40.0, flow=flow), PWM_ON)
+                freezer.tick(timedelta(seconds=10))
+            flame.update(boiler_state(False, setpoint=40.0, flow=43.0), PWM_ON)
+            freezer.tick(timedelta(seconds=hot_water_after))
+            flame.update(boiler_state(False, hot_water=True, setpoint=40.0, flow=43.0), PWM_ON)
+            flame.update(boiler_state(True, hot_water=True, setpoint=40.0, flow=60.0), PWM_ON)
+            freezer.tick(timedelta(seconds=120))
+            flame.update(boiler_state(False, setpoint=40.0, flow=55.0), PWM_ON)
+            freezer.tick(timedelta(seconds=60))
+
+    start_pwm_burn(flame)
+
+    assert len(flame.cut_short_burn_ends) == (2 if cut_short else 0)
+    assert (flame.health_status == FlameStatus.PWM_SHORT) is cut_short
+    assert ("overshoot protection" in caplog.text) is cut_short
+    assert flame.sample_count_4h == 3
 
 
 def test_a_hot_water_request_that_ends_before_the_flame_is_seen_is_a_hot_water_burn(
@@ -600,6 +635,26 @@ async def test_cycle_statistics_survive_a_reload(
     ignition_spike(restored, freezer, pwm_off_first=False)
 
     assert restored.health_status == FlameStatus.PWM_SHORT
+
+
+async def test_a_reload_keeps_a_burn_awaiting_its_cut_short_verdict(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    flame = Flame()
+    await flame.async_initialize(hass, "sat")
+    flame.update(boiler_state(False), PWM_ON)
+    flame.update(boiler_state(True), PWM_ON)
+    freezer.tick(timedelta(seconds=30))
+    flame.update(boiler_state(False), PWM_ON)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    restored = Flame()
+    await restored.async_initialize(hass, "sat")
+    freezer.tick(timedelta(seconds=Flame.HOT_WATER_LEAD_SECONDS))
+    restored.update(boiler_state(False), PWM_ON)
+
+    assert len(restored.cut_short_burn_ends) == 1
 
 
 async def test_a_relight_after_a_reload_remembers_the_warm_exchanger(

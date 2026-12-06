@@ -489,6 +489,72 @@ async def test_integral_falls_while_the_valves_close_over_target(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.parametrize(
+    ("ticks", "learned_minutes"), [(7, 0), (19, 115)], ids=["settling", "settled"]
+)
+async def test_a_steady_offset_after_a_target_change_is_learned_once_settled(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, ticks: int, learned_minutes: int
+) -> None:
+    hass.states.async_set(
+        "climate.radiator", HVACMode.HEAT, {**IDLE_RADIATOR, "hvac_action": "heating"}
+    )
+    room = {"hvac_action": "heating", "temperature": 20.0, "current_temperature": 20.8}
+    hass.states.async_set(ROOM, HVACMode.HEAT, room)
+    entry = await setup_rooms(hass, {CONF_RADIATORS: ["climate.radiator"]})
+    climate = entry.runtime_data.climate
+    area = climate.areas.get(ROOM)
+    assert area is not None
+    await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
+    await climate.async_set_target_temperature(20.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await climate.async_set_target_temperature(22.0)
+    hass.states.async_set(ROOM, HVACMode.HEAT, {**room, "temperature": 21.0})
+    await hass.async_block_till_done()
+
+    for _ in range(ticks):
+        freezer.tick(timedelta(minutes=10))
+        refresh_sensors(hass)
+        await climate.async_control_heating_loop()
+
+    assert climate.valves_open is True
+    assert climate.max_error.value == pytest.approx(1.1)
+    assert climate.pid.integral == pytest.approx(
+        climate.pid.ki * 0.1 * learned_minutes * 60, abs=0.05
+    )
+    assert (area.pid.integral > 0) is (learned_minutes > 0)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_steady_offset_after_a_restart_is_learned_without_a_settle(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    hass.states.async_set(
+        "climate.radiator", HVACMode.HEAT, {**IDLE_RADIATOR, "hvac_action": "heating"}
+    )
+    hass.states.async_set(
+        ROOM,
+        HVACMode.HEAT,
+        {"hvac_action": "heating", "temperature": 21.0, "current_temperature": 20.8},
+    )
+    entry = await setup_rooms(hass, {CONF_RADIATORS: ["climate.radiator"]})
+    climate = entry.runtime_data.climate
+    area = climate.areas.get(ROOM)
+    assert area is not None
+    assert climate.target_temperature is not None
+    inside = str(climate.target_temperature - 0.3)
+    await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+
+    for _ in range(6):
+        freezer.tick(timedelta(minutes=10))
+        hass.states.async_set("sensor.test_inside_sensor", inside, force_update=True)
+        await climate.async_control_heating_loop()
+
+    assert climate.pid.integral > 0
+    assert area.pid.integral > 0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_integral_is_held_while_hot_water_runs(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

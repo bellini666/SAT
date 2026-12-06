@@ -191,8 +191,8 @@ def test_coasting_after_a_reheat_does_not_count_the_reheat(
     run(pid, freezer, -0.15, 3600, coasting=True)
     before = pid.integral
 
-    run(pid, freezer, 2.0, 3 * 3600, coasting=False)
-    run(pid, freezer, 0.5, 3600, coasting=False)
+    for tenths in range(20, 4, -1):
+        run(pid, freezer, tenths / 10, 900, coasting=False)
     run(pid, freezer, -0.15, 60, coasting=True)
 
     assert pid.integral == pytest.approx(before, abs=1e-3)
@@ -311,3 +311,93 @@ def test_a_source_switch_drops_that_entity_history(freezer: FrozenDateTimeFactor
         step(pid, freezer, 0.4)
 
     assert pid.raw_derivative == 0
+
+
+def stall_for_two_hours(pid: PID, freezer: FrozenDateTimeFactory) -> None:
+    for _ in range(6):
+        run(pid, freezer, 0.2, 600, coasting=False)
+        run(pid, freezer, 0.3, 600, coasting=False)
+
+
+def test_a_steady_offset_above_the_deadband_is_learned_at_the_edge_rate(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(ki=0.001)
+
+    stall_for_two_hours(pid, freezer)
+
+    assert pid.integral == pytest.approx(0.001 * 0.1 * (7200 - 2700), abs=0.05)
+
+
+def test_a_learned_offset_keeps_integrating_inside_the_deadband(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(ki=0.001)
+    stall_for_two_hours(pid, freezer)
+    learned = pid.integral
+
+    run(pid, freezer, 0.05, 3600, coasting=False)
+
+    assert pid.integral == pytest.approx(learned + 0.001 * 0.05 * 3600, abs=0.05)
+
+
+def test_a_warm_up_keeps_the_integral_held(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(ki=0.001)
+
+    for tenths in range(20, 1, -1):
+        run(pid, freezer, tenths / 10, 1800, coasting=False)
+
+    assert pid.integral == 0.0
+
+
+def test_a_steady_offset_waits_for_the_settle_after_a_target_change(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(ki=0.001)
+    pid.settling = True
+    run(pid, freezer, 2.0, 1800, coasting=False)
+    pid.settling = False
+    run(pid, freezer, 2.0, 2640, coasting=False)
+
+    assert pid.integral == 0.0
+
+    run(pid, freezer, 2.0, 3600, coasting=False)
+
+    assert pid.integral == pytest.approx(0.001 * 0.1 * 3600, abs=0.05)
+
+
+@pytest.mark.parametrize(
+    ("held", "paused", "coasting", "learned_seconds"),
+    [(True, True, False, 600), (True, False, False, 0), (False, False, True, 0)],
+    ids=["hot water", "heating off", "no valves open"],
+)
+def test_a_hold_during_a_stall_pauses_or_restarts_the_clock(
+    freezer: FrozenDateTimeFactory,
+    held: bool,
+    paused: bool,
+    coasting: bool,
+    learned_seconds: int,
+) -> None:
+    pid = create_pid(ki=0.001)
+    run(pid, freezer, 0.2, 1800, coasting=False)
+
+    pid.integral_held, pid.integral_paused = held, paused
+    run(pid, freezer, 0.2, 900, coasting=coasting)
+
+    pid.integral_held = pid.integral_paused = False
+    run(pid, freezer, 0.2, 1500, coasting=False)
+
+    assert pid.integral == pytest.approx(0.001 * 0.1 * learned_seconds, abs=0.01)
+
+
+def test_a_warm_up_after_the_error_rose_keeps_the_integral_held(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(ki=0.001)
+    run(pid, freezer, 0.3, 1800, coasting=False)
+    run(pid, freezer, 1.5, 1200, coasting=False)
+
+    for tenths in range(15, 3, -1):
+        run(pid, freezer, tenths / 10, 600, coasting=False)
+
+    assert pid.integral == 0.0

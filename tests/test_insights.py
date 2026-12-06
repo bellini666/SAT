@@ -613,10 +613,10 @@ async def test_the_control_loop_tracks_the_target_of_each_room(hass: HomeAssista
     assert area.target_changed_at == first_changed_at
     assert area.error_history.holds_target() is False
 
+    area.target_changed_at = 0.0
     hass.states.async_set(
         BEDROOM, HVACMode.HEAT, {"temperature": 22.0, "current_temperature": 19.8}
     )
-    area.target_changed_at = 0.0
     await climate.async_control_heating_loop()
 
     assert area.target_changed_at is not None

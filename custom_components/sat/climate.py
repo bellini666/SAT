@@ -294,7 +294,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self.calibration: asyncio.Task[None] | None = None
         self._control_lock = asyncio.Lock()
         self._state_listeners: list[Callable[[], None]] = []
-        self._curve_target_changed_at = time()
+        # A restored target is not a change
+        self._curve_target_changed_at = 0.0
         self._flame_last_active: float | None = None
         self._curve_advice_sample: HeatingCurveAdviceSample | None = None
 
@@ -1225,15 +1226,26 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
     def _gate_integrals(self) -> None:
         coasting = not self.valves_open
-        held = (
+        blocked = (
             self.hvac_mode != HVACMode.HEAT
-            or self._coordinator.hot_water_active
             # With no thermostat reporting, closed valves say nothing about the supply
             or (coasting and not self._reporting_climate_states)
         )
+        hot_water = self._coordinator.hot_water_active
+
+        # A deliberate target change is not an offset the integral should learn
+        now = time()
+        for area in self.areas.pids.areas:
+            area.pid.settling = area.track_target(now)
+
+        driving_area = self.areas.get(self.max_error.entity_id)
+        self.pid.settling = now - self._curve_target_changed_at < HEATING_CURVE_SETTLE_SECONDS or (
+            driving_area is not None and driving_area.pid.settling
+        )
 
         for pid in [self.pid, *(area.pid for area in self.areas.pids.areas)]:
-            pid.integral_held = held
+            pid.integral_held = blocked or hot_water
+            pid.integral_paused = hot_water and not blocked
             pid.coasting = coasting
 
     def _async_control_pid(self, *, reset: bool = False, force: bool = False) -> None:
