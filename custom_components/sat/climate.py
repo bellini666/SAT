@@ -7,7 +7,7 @@ import contextlib
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from statistics import mean
+from statistics import mean, median
 from time import monotonic, time
 from typing import TYPE_CHECKING, Any, override
 
@@ -1247,6 +1247,19 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             pid.integral_held = blocked or hot_water
             pid.integral_paused = hot_water and not blocked
             pid.coasting = coasting
+
+        # A TRV stops at target, so while coasting one room nearly always sits at 0.0 and the max
+        # error never goes negative. The rooms as a whole over target say the supply was more
+        # than enough; a room still cooling to a lowered target says nothing, so it counts as on
+        # target. The main climate may be a room without a valve, so it only vetoes the pull
+        # while it is below target.
+        cooling = {area.id for area in self.areas.pids.areas if area.cooling_to_target}
+        room_errors = [
+            0.0 if error.entity_id in cooling else error.value
+            for error in self.errors
+            if error.entity_id != self.entity_id and error.current is not None
+        ]
+        self.pid.coasting_error = median(room_errors) if room_errors and self.error <= 0 else None
 
     def _async_control_pid(self, *, reset: bool = False, force: bool = False) -> None:
         """Control the PID controller."""

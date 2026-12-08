@@ -87,6 +87,7 @@ class PID:
 
         self.integral_held: bool = False
         self.coasting: bool = False
+        self.coasting_error: float | None = None
         self.settling: bool = False
         self.integral_paused: bool = False
 
@@ -214,7 +215,12 @@ class PID:
         # Without demand the error carries no information, and a held period must not
         # turn into one large delta_time once the integral moves again. Past two deadbands
         # over target something besides the boiler heats the room (sun, cooking).
-        if self.integral_held or (self.coasting and not -2 * self._deadband <= error.value < 0):
+        signal = (
+            self.coasting_error
+            if self.coasting and self.coasting_error is not None
+            else error.value
+        )
+        if self.integral_held or (self.coasting and not -2 * self._deadband <= signal < 0):
             self._last_interval_updated = monotonic()
             return
 
@@ -234,7 +240,7 @@ class PID:
 
         # Coasting above target means the supply was more than enough, the only signal that
         # pulls the integral down; both directions are capped at the deadband edge rate
-        value = clamp(error.value, -self._deadband, self._deadband)
+        value = clamp(signal, -self._deadband, self._deadband)
 
         # Check the time limit for updating the integral term
         if not force and monotonic() - self._last_interval_updated < self._integral_time_limit:
