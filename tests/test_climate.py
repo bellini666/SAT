@@ -489,6 +489,171 @@ async def test_integral_falls_while_the_valves_close_over_target(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+ROOMS = [f"climate.room_{index}" for index in range(4)]
+
+
+def set_house(
+    hass: HomeAssistant,
+    living_room: float,
+    rooms: list[float | None],
+    *,
+    heating: bool,
+    targets: tuple[float, ...] = (21.0,) * len(ROOMS),
+) -> None:
+    """Set the errors of the valveless main climate and of each room, None for no reading."""
+    for room, error, target in zip(ROOMS, rooms, targets, strict=True):
+        hass.states.async_set(
+            room,
+            HVACMode.HEAT,
+            {
+                "hvac_action": "heating" if heating else "idle",
+                "temperature": target,
+                "current_temperature": None if error is None else round(target - error, 2),
+            },
+            force_update=True,
+        )
+
+    hass.states.async_set("sensor.test_inside_sensor", str(21.0 - living_room), force_update=True)
+    hass.states.async_set("sensor.test_outside_sensor", "9.9", force_update=True)
+
+
+async def setup_house(hass: HomeAssistant) -> MockConfigEntry:
+    set_house(hass, -2.5, [0.0] * len(ROOMS), heating=False)
+    hass.states.async_set("climate.radiator", HVACMode.HEAT, IDLE_RADIATOR)
+    entry = await setup_rooms(hass, {CONF_RADIATORS: ["climate.radiator"], CONF_ROOMS: ROOMS})
+    await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
+    await entry.runtime_data.climate.async_set_target_temperature(21.0)
+    await entry.runtime_data.climate.async_set_hvac_mode(HVACMode.HEAT)
+
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("living_room", "rooms", "fall"),
+    [
+        (-2.5, [0.0, -0.1, -0.3, -0.2], 0.1),
+        (-2.5, [0.0, 0.0, -0.1, -0.1], 0.05),
+        (-3.0, [0.1, 0.0, 0.0, -0.1], 0.0),
+        (-2.5, [0.0, -0.1, -0.1, None], 0.1),
+        (0.5, [0.0, -0.1, -0.1, -0.2], 0.0),
+    ],
+    ids=[
+        "rooms over target",
+        "rooms just over target",
+        "rooms on target",
+        "room without a reading",
+        "living room below target",
+    ],
+)
+async def test_integral_falls_while_the_rooms_coast_over_target(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    living_room: float,
+    rooms: list[float | None],
+    fall: float,
+) -> None:
+    entry = await setup_house(hass)
+    climate = entry.runtime_data.climate
+    climate.pid.restore(
+        State(
+            climate.entity_id,
+            HVACMode.HEAT,
+            {"integral": 3.0, "heating_curve": climate.heating_curve.value},
+        )
+    )
+
+    ticks = 12
+    for _ in range(ticks):
+        freezer.tick(timedelta(minutes=10))
+        set_house(hass, living_room, rooms, heating=False)
+        await climate.async_control_heating_loop()
+
+    assert climate.valves_open is False
+    assert climate.max_error.value == max(
+        living_room, *(error for error in rooms if error is not None)
+    )
+    assert climate.pid.integral == pytest.approx(
+        3.0 - climate.pid.ki * fall * ticks * 600, abs=0.01
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_rooms_cooling_to_a_lowered_target_do_not_pull_the_integral(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await setup_house(hass)
+    climate = entry.runtime_data.climate
+    climate.pid.restore(
+        State(
+            climate.entity_id,
+            HVACMode.HEAT,
+            {"integral": 3.0, "heating_curve": climate.heating_curve.value},
+        )
+    )
+    lowered = (20.5, 20.5, 20.5, 21.0)
+
+    async def coast(ticks: int, rooms: list[float | None]) -> None:
+        for _ in range(ticks):
+            freezer.tick(timedelta(minutes=10))
+            set_house(hass, -2.5, rooms, heating=False, targets=lowered)
+            await climate.async_control_heating_loop()
+
+    await coast(12, [-0.1, -0.1, -0.1, 0.0])
+    assert climate.pid.integral == 3.0
+
+    await coast(1, [0.0, 0.0, 0.0, 0.0])
+    reached = climate.pid.integral
+    await coast(12, [-0.1, -0.1, -0.1, 0.0])
+
+    assert climate.pid.integral == pytest.approx(
+        reached - climate.pid.ki * 0.1 * 12 * 600, abs=0.01
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_integral_settles_over_days_of_heating_and_coasting(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await setup_house(hass)
+    climate = entry.runtime_data.climate
+    bias = 1.5
+
+    async def hold(minutes: int, rooms: list[float | None], *, heating: bool) -> int:
+        for _ in range(minutes // 10):
+            freezer.tick(timedelta(minutes=10))
+            set_house(hass, -2.5, rooms, heating=heating)
+            await climate.async_control_heating_loop()
+
+        return minutes
+
+    # Each cycle a cooled room opens its valve and heats at the deadband edge, then the rooms
+    # coast: over target while the integral supplies more than the house needs (bias), on
+    # target and stalled a step above the band while it supplies less
+    daily_peaks = []
+    for _ in range(5):
+        peak = climate.pid.integral
+        minutes = 0
+
+        while minutes < 24 * 60:
+            if climate.pid.integral > bias:
+                minutes += await hold(60, [0.1, 0.0, -0.1, -0.1], heating=True)
+                minutes += await hold(120, [0.0, -0.1, -0.2, -0.3], heating=False)
+            else:
+                minutes += await hold(60, [0.2, 0.1, 0.0, 0.0], heating=True)
+                minutes += await hold(60, [0.1, 0.0, 0.0, -0.1], heating=True)
+                minutes += await hold(120, [0.1, 0.0, 0.0, -0.1], heating=False)
+            peak = max(peak, climate.pid.integral)
+
+        daily_peaks.append(peak)
+
+    # One two-hour coast at the deadband edge rate
+    swing = climate.pid.ki * 0.1 * 7200
+    assert daily_peaks[1] > bias
+    assert daily_peaks[-1] <= daily_peaks[2] + 0.01
+    assert climate.pid.integral == pytest.approx(bias, abs=swing)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 @pytest.mark.parametrize(
     ("ticks", "learned_minutes"), [(7, 0), (19, 115)], ids=["settling", "settled"]
 )

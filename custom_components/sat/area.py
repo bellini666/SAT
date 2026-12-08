@@ -53,6 +53,7 @@ class Area:
         self.error_history = ErrorHistory()
         self.target_changed_at: float | None = None
         self._observed_target: float | None = None
+        self.cooling_to_target: bool = False
 
     @property
     def id(self) -> str:
@@ -114,11 +115,25 @@ class Area:
         self._hass = hass
 
     def track_target(self, now: float) -> bool:
-        """Record a target change and return whether the room is still settling after one."""
+        """Record a target change and return whether the room is still settling after one.
+
+        A lowered target also marks the room as cooling until it first reaches the new target.
+        """
         if (target := self.target_temperature) is not None and target != self._observed_target:
             # The first target seen is the restored one, not a change
             self.target_changed_at = now if self._observed_target is not None else 0.0
+            self.cooling_to_target = (
+                self._observed_target is not None and target < self._observed_target
+            )
             self._observed_target = target
+
+        if (
+            self.cooling_to_target
+            and (error := self.error) is not None
+            and error.current is not None
+            and error.value >= 0
+        ):
+            self.cooling_to_target = False
 
         return (
             self.target_changed_at is not None

@@ -209,6 +209,31 @@ def test_coasting_does_not_catch_up_on_the_held_time(freezer: FrozenDateTimeFact
     assert pid.integral == pytest.approx(-0.001 * 0.1 * 301, abs=1e-3)
 
 
+@pytest.mark.parametrize(
+    ("coasting_error", "error", "fall"),
+    [(-0.15, 0.0, 0.1), (-0.05, 0.1, 0.05), (0.0, -0.15, 0.0), (-0.3, -0.1, 0.0)],
+    ids=["over target", "just over target", "at target", "far over target"],
+)
+def test_coasting_follows_the_coasting_error_instead_of_the_driving_error(
+    freezer: FrozenDateTimeFactory, coasting_error: float, error: float, fall: float
+) -> None:
+    pid = create_pid(ki=0.001)
+    pid.coasting_error = coasting_error
+
+    run(pid, freezer, error, 3600, coasting=True)
+
+    assert pid.integral == pytest.approx(-0.001 * fall * 3600, abs=1e-3)
+
+
+def test_the_coasting_error_does_not_apply_with_demand(freezer: FrozenDateTimeFactory) -> None:
+    pid = create_pid(ki=0.001)
+    pid.coasting_error = -0.15
+
+    run(pid, freezer, 0.1, 3600, coasting=False)
+
+    assert pid.integral == pytest.approx(0.001 * 0.1 * 3600, abs=0.01)
+
+
 def test_a_restored_pid_does_not_spread_the_downtime_change_over_one_sample(
     freezer: FrozenDateTimeFactory,
 ) -> None:

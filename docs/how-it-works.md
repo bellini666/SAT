@@ -38,7 +38,7 @@ The integral part of the PID learns how far the heating curve is off. It changes
 
 - A valve is open and the room is within 0.1 °C of its target.
 - A valve is open and the room has stayed more than 0.1 °C below target for 45 minutes without warming by one sensor step. It then learns at the same rate as at 0.1 °C below target.
-- Every valve is closed, every room is above target and the coolest is at most 0.2 °C over. The integral can only fall here.
+- Every valve is closed and the rooms sit above target, by a median of at most 0.2 °C. The main thermostat's own room doesn't count, but it stops this while it is below target, and a room still cooling to a lowered target counts as on target. Without rooms, the main thermostat's room decides. The integral can only fall here.
 
 It holds for 30 minutes after a target change, while the boiler heats hot water, and while SAT or every thermostat is off. A room that warms more slowly than one sensor step in 45 minutes, such as one with slow underfloor heating, counts as stuck, so the integral learns during its warm-up.
 
