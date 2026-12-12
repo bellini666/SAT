@@ -80,6 +80,7 @@ from .const import (
     CONF_PROPORTIONAL,
     CONF_PUSH_SETPOINT_TO_THERMOSTAT,
     CONF_RADIATORS,
+    CONF_ROOM_TOLERANCE,
     CONF_ROOMS,
     CONF_SAMPLE_TIME,
     CONF_SENSOR_MAX_VALUE_AGE,
@@ -1096,7 +1097,12 @@ class SatOptionsFlowHandler(OptionsFlowWithReload):
                 errors["base"] = "calibration_timeout"
             else:
                 return await self.update_options(
-                    {CONF_WIND_SENSOR_ENTITY_ID: None, CONF_GAS_METER_ENTITY_ID: None} | _user_input
+                    {
+                        CONF_WIND_SENSOR_ENTITY_ID: None,
+                        CONF_GAS_METER_ENTITY_ID: None,
+                        CONF_ROOM_TOLERANCE: None,
+                    }
+                    | _user_input
                 )
 
         options = await self.get_options()
@@ -1221,6 +1227,16 @@ class SatOptionsFlowHandler(OptionsFlowWithReload):
         advanced[
             vol.Required(CONF_CLIMATE_VALVE_OFFSET, default=options[CONF_CLIMATE_VALVE_OFFSET])
         ] = selector.NumberSelector(selector.NumberSelectorConfig(min=-1, max=1, step=0.1))
+
+        if len(self.config_entry.data.get(CONF_ROOMS, [])) > 0:
+            advanced[
+                vol.Optional(
+                    CONF_ROOM_TOLERANCE,
+                    description={"suggested_value": options.get(CONF_ROOM_TOLERANCE)},
+                )
+            ] = selector.NumberSelector(
+                selector.NumberSelectorConfig(min=0, max=1, step=0.05, unit_of_measurement="°C")
+            )
 
         advanced[
             vol.Required(

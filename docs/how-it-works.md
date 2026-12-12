@@ -40,7 +40,9 @@ The integral part of the PID learns how far the heating curve is off. It changes
 - A valve is open and the room has stayed more than 0.1 °C below target for 45 minutes without warming by one sensor step. It then learns at the same rate as at 0.1 °C below target.
 - Every valve is closed and the rooms sit above target, by a median of at most 0.2 °C. The main thermostat's own room doesn't count, but it stops this while it is below target, and a room still cooling to a lowered target counts as on target. Without rooms, the main thermostat's room decides. The integral can only fall here.
 
-It holds for 30 minutes after a target change, while the boiler heats hot water, and while SAT or every thermostat is off. A room that warms more slowly than one sensor step in 45 minutes, such as one with slow underfloor heating, counts as stuck, so the integral learns during its warm-up.
+It holds for 30 minutes after a target change, while the boiler heats hot water, and while SAT or every thermostat is off. It doesn't rise while the requested setpoint is at the maximum setpoint, since the boiler can't deliver more. A room that warms more slowly than one sensor step in 45 minutes, such as one with slow underfloor heating, counts as stuck, so the integral learns during its warm-up.
+
+A room thermostat with a `tolerance` attribute, such as Better Thermostat, stops heating at target and starts again only below target minus the tolerance. SAT counts a room inside that band as on target, and a colder room only by how far it is below the band. A room above target keeps its full error. The main thermostat's room has no band.
 
 With several rooms, the [Heating Mode](options.md#general) decides which rooms SAT listens to.
 

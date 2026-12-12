@@ -210,6 +210,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             "derivative",
             "derivative_raw",
             "error",
+            "error_effective",
             "integral",
             "proportional",
             "pulse_width_modulation_boiler_temperature",
@@ -716,11 +717,15 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
     def compute_extra_state_attributes(self) -> dict[str, Any]:
         inside_temperature = self._inside_temperature
+        max_error = self.max_error
+        area = self.areas.get(max_error.entity_id)
+        raw_error = area.raw_error if area is not None else None
 
         return {
-            "error": self.max_error.value,
+            "error": max_error.value if raw_error is None else raw_error.value,
+            "error_effective": max_error.value,
             "error_pid": self.pid.last_error,
-            "error_source": self.max_error.entity_id,
+            "error_source": max_error.entity_id,
             "integral": self.pid.integral,
             "derivative": self.pid.derivative,
             "proportional": self.pid.proportional,
@@ -1244,6 +1249,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         )
 
         for pid in [self.pid, *(area.pid for area in self.areas.pids.areas)]:
+            pid.maximum_setpoint = self._coordinator.maximum_setpoint
             pid.integral_held = blocked or hot_water
             pid.integral_paused = hot_water and not blocked
             pid.coasting = coasting

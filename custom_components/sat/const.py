@@ -64,6 +64,7 @@ CONF_AUTOMATIC_DUTY_CYCLE = "automatic_duty_cycle"
 CONF_AUTOMATIC_GAINS_VALUE = "automatic_gains_value"
 CONF_DERIVATIVE_TIME_WEIGHT = "derivative_time_weight"
 CONF_CLIMATE_VALVE_OFFSET = "climate_valve_offset"
+CONF_ROOM_TOLERANCE = "room_tolerance"
 CONF_SENSOR_MAX_VALUE_AGE = "sensor_max_value_age"
 CONF_DEFAULT_HVAC_MODE = "default_hvac_mode"
 CONF_CALIBRATION_FLAME_TIMEOUT = "calibration_flame_timeout"
@@ -148,6 +149,7 @@ OPTIONS_DEFAULTS: dict[str, Any] = {
     CONF_DUTY_CYCLE: "00:13:00",
     CONF_SAMPLE_TIME: "00:01:00",
     CONF_CLIMATE_VALVE_OFFSET: 0,
+    CONF_ROOM_TOLERANCE: None,
     CONF_TARGET_TEMPERATURE_STEP: 0.5,
     CONF_SENSOR_MAX_VALUE_AGE: "06:00:00",
     CONF_DEFAULT_HVAC_MODE: "heat",

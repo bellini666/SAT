@@ -33,6 +33,7 @@ async def async_get_config_entry_diagnostics(
             "setpoint": climate.setpoint,
             "control_problems": climate.control_problems,
             "errors": [asdict(error) for error in climate.errors],
+            "raw_room_errors": [asdict(error) for error in climate.areas.raw_errors],
             "attributes": climate.compute_extra_state_attributes(),
             "wind": asdict(wind) if (wind := climate.current_wind) is not None else None,
         },

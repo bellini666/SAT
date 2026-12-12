@@ -219,6 +219,7 @@
             "name": "Avançado",
             "data": {
               "climate_valve_offset": "Offset da válvula do clima",
+              "room_tolerance": "Tolerância dos quartos",
               "dynamic_minimum_setpoint": "Setpoint Mínimo Dinâmico (Experimental)",
               "force_pulse_width_modulation": "Forçar Modulação por Largura de Pulso",
               "maximum_consumption": "Consumo Máximo",
@@ -235,6 +236,7 @@
             },
             "data_description": {
               "climate_valve_offset": "Offset para ajustar o grau de abertura da válvula do clima.",
+              "room_tolerance": "Quanto abaixo do alvo um quarto ainda conta como satisfeito. Se vazio, cada quarto usa o atributo tolerance do seu termóstato, ou zero sem ele.",
               "dynamic_minimum_setpoint": "Ativa o ajuste dinâmico do setpoint com base na temperatura de retorno da caldeira, o que também ajuda a identificar se alguma válvula está fechada.",
               "maximum_consumption": "O consumo máximo de gás quando a caldeira está ativa.",
               "maximum_relative_modulation": "Representa o nível máximo de modulação para um sistema de aquecimento eficiente.",

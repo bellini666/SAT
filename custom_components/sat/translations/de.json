@@ -218,6 +218,7 @@
             "name": "Erweitert",
             "data": {
               "climate_valve_offset": "Klimaventil-Offset",
+              "room_tolerance": "Raumtoleranz",
               "dynamic_minimum_setpoint": "Dynamischer Minimaler Sollwert (Experimentell)",
               "force_pulse_width_modulation": "Pulsweitenmodulation erzwingen",
               "maximum_consumption": "Maximalverbrauch",
@@ -234,6 +235,7 @@
             },
             "data_description": {
               "climate_valve_offset": "Offset zur Anpassung des Öffnungsgrads des Klimaventils.",
+              "room_tolerance": "Wie weit unter dem Sollwert ein Raum noch als erreicht gilt. Leer lassen, damit jeder Raum das Attribut tolerance seines Thermostats verwendet, oder null ohne dieses Attribut.",
               "dynamic_minimum_setpoint": "Aktiviert die dynamische Sollwertanpassung basierend auf der Rücklauftemperatur des Kessels, was auch hilft zu identifizieren, ob Ventile geschlossen sind.",
               "maximum_consumption": "Der maximale Gasverbrauch, wenn der Kessel aktiv ist.",
               "maximum_relative_modulation": "Die höchste Modulationsstufe für ein effizientes Heizsystem darstellen.",

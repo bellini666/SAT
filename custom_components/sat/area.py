@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.climate import HVACMode
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 
-from .const import CONF_ROOMS
+from .const import CONF_ROOM_TOLERANCE, CONF_ROOMS
 from .curve_advisor import HEATING_CURVE_SETTLE_SECONDS, ErrorHistory
 from .errors import Error, Errors
 from .helpers import float_value
@@ -44,6 +44,7 @@ class Area:
     ) -> None:
         self._entity_id: str = entity_id
         self._hass: HomeAssistant | None = None
+        self._tolerance: float | None = float_value(config_options.get(CONF_ROOM_TOLERANCE))
 
         # Create controllers with the given configuration options
         self.pid: PID = create_pid_controller(config_data, config_options)
@@ -97,7 +98,22 @@ class Area:
         return float_value(state.attributes.get("current_temperature"))
 
     @property
-    def error(self) -> Error | None:
+    def tolerance(self) -> float:
+        """Return how far below target the room's thermostat still counts as satisfied.
+
+        Better Thermostat heats below `target - tolerance` and stops at target, so it rests
+        anywhere in that band and exposes the width as the `tolerance` attribute.
+        """
+        if self._tolerance is not None:
+            return self._tolerance
+
+        if (state := self.state) is None:
+            return 0.0
+
+        return max(float_value(state.attributes.get("tolerance")) or 0.0, 0.0)
+
+    @property
+    def raw_error(self) -> Error | None:
         """Calculate the temperature error."""
         target_temperature = self.target_temperature
         if target_temperature is None or self.state is None:
@@ -109,6 +125,16 @@ class Area:
 
         return Error(
             self._entity_id, round(target_temperature - current_temperature, 2), current_temperature
+        )
+
+    @property
+    def error(self) -> Error | None:
+        """Return the error beyond the thermostat's satisfied band, which is zero inside it."""
+        if (error := self.raw_error) is None or error.value < 0:
+            return error
+
+        return Error(
+            error.entity_id, round(max(error.value - self.tolerance, 0.0), 2), error.current
         )
 
     async def async_added_to_hass(self, hass: HomeAssistant) -> None:
@@ -164,6 +190,11 @@ class Areas:
     def errors(self) -> Errors:
         """Return a list of all the error values for all areas."""
         return Errors([area.error for area in self._areas if area.error is not None])
+
+    @property
+    def raw_errors(self) -> Errors:
+        """Return the errors of all areas before their tolerance band is applied."""
+        return Errors([area.raw_error for area in self._areas if area.raw_error is not None])
 
     @property
     def heating_curves(self) -> Areas._HeatingCurves:

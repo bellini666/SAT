@@ -219,6 +219,7 @@
             "name": "Avanzate",
             "data": {
               "climate_valve_offset": "Offset della Valvola Climatica",
+              "room_tolerance": "Tolleranza delle stanze",
               "dynamic_minimum_setpoint": "Setpoint Minimo Dinamico (Sperimentale)",
               "force_pulse_width_modulation": "Forzare la Modulazione di Larghezza di Impulso",
               "maximum_consumption": "Consumo Massimo",
@@ -235,6 +236,7 @@
             },
             "data_description": {
               "climate_valve_offset": "Offset per regolare il grado di apertura della valvola climatica.",
+              "room_tolerance": "Quanto sotto l'obiettivo una stanza conta ancora come soddisfatta. Se vuoto, ogni stanza usa l'attributo tolerance del suo termostato, oppure zero se manca.",
               "dynamic_minimum_setpoint": "Attiva la regolazione dinamica del punto di impostazione minimo in base alla temperatura di ritorno della caldaia, che aiuta anche a identificare se delle valvole sono chiuse.",
               "maximum_consumption": "Il consumo massimo di gas quando la caldaia è attiva.",
               "maximum_relative_modulation": "Rappresenta il livello di modulazione più alto per un sistema di riscaldamento efficiente.",

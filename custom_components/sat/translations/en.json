@@ -248,6 +248,7 @@
             "name": "Advanced",
             "data": {
               "climate_valve_offset": "Climate valve offset",
+              "room_tolerance": "Room tolerance",
               "dynamic_minimum_setpoint": "Dynamic Minimum Setpoint (Experimental)",
               "force_pulse_width_modulation": "Force Pulse Width Modulation",
               "maximum_consumption": "Maximum Consumption",
@@ -266,6 +267,7 @@
             },
             "data_description": {
               "climate_valve_offset": "Offset to adjust the opening degree of the climate valve.",
+              "room_tolerance": "How far below target a room still counts as satisfied. When empty, each room uses the tolerance attribute of its thermostat, or zero without it.",
               "dynamic_minimum_setpoint": "Activates the dynamic setpoint adjustment based on the boiler's return temperature, which also helps identify if any valves are closed.",
               "maximum_consumption": "The maximum gas consumption when the boiler is active.",
               "maximum_relative_modulation": "Representing the highest modulation level for an efficient heating system.",

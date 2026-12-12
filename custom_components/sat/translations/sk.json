@@ -230,6 +230,7 @@
             "name": "Rozšírené",
             "data": {
               "climate_valve_offset": "Offset klimatizačného ventilu",
+              "room_tolerance": "Tolerancia miestností",
               "dynamic_minimum_setpoint": "Dynamická minimálna nastavená hodnota (experimentálna)",
               "force_pulse_width_modulation": "Vynútená modulácia šírky impulzu",
               "maximum_consumption": "Maximálna spotreba",
@@ -246,6 +247,7 @@
             },
             "data_description": {
               "climate_valve_offset": "Offset na nastavenie stupňa otvorenia klimatizačného ventilu.",
+              "room_tolerance": "O koľko pod cieľovou teplotou sa miestnosť ešte považuje za vyhovujúcu. Ak je prázdne, každá miestnosť použije atribút tolerance svojho termostatu, alebo nulu, ak ho nemá.",
               "dynamic_minimum_setpoint": "Aktivuje dynamické nastavenie požadovanej hodnoty na základe teploty spiatočky kotla, čo tiež pomáha identifikovať, či sú nejaké ventily zatvorené.",
               "maximum_consumption": "Maximálna spotreba plynu, keď je kotol aktívny.",
               "maximum_relative_modulation": "Predstavuje najvyššiu úroveň modulácie pre efektívny vykurovací systém.",
