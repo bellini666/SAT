@@ -90,6 +90,7 @@ class PID:
         self.coasting_error: float | None = None
         self.settling: bool = False
         self.integral_paused: bool = False
+        self.maximum_setpoint: float | None = None
 
         self.reset()
 
@@ -242,6 +243,20 @@ class PID:
         # pulls the integral down; both directions are capped at the deadband edge rate
         value = clamp(signal, -self._deadband, self._deadband)
 
+        # Past the maximum setpoint the boiler delivers no more, so raising the integral only winds
+        # it up; the anchor still moves so the time spent saturated is not integrated later
+        if (
+            value > 0
+            and self.maximum_setpoint is not None
+            and heating_curve_value
+            + round(self.kp * error.value, 3)
+            + self.integral
+            + self.derivative
+            >= self.maximum_setpoint
+        ):
+            self._last_interval_updated = monotonic()
+            return
+
         # Check the time limit for updating the integral term
         if not force and monotonic() - self._last_interval_updated < self._integral_time_limit:
             return
@@ -323,7 +338,11 @@ class PID:
 
     def restore(self, state: State) -> None:
         """Restore the PID controller from a saved state."""
-        if (last_error := float_value(state.attributes.get("error"))) is not None:
+        if (
+            last_error := float_value(
+                state.attributes.get("error_effective", state.attributes.get("error"))
+            )
+        ) is not None:
             self._last_error = last_error
             self._previous_error = last_error
 

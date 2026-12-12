@@ -219,6 +219,7 @@
             "name": "Geavanceerd",
             "data": {
               "climate_valve_offset": "Offset van Klimaatklep",
+              "room_tolerance": "Kamertolerantie",
               "dynamic_minimum_setpoint": "Dynamisch Minimaal Setpoint (Experimenteel)",
               "force_pulse_width_modulation": "Dwing Pulsbreedtemodulatie af",
               "maximum_consumption": "Maximaal Verbruik",
@@ -235,6 +236,7 @@
             },
             "data_description": {
               "climate_valve_offset": "Offset om de openingsgraad van de klimaatklep aan te passen.",
+              "room_tolerance": "Hoe ver onder het doel een kamer nog als voldaan telt. Leeg laten om per kamer het attribuut tolerance van de thermostaat te gebruiken, of nul zonder dat attribuut.",
               "dynamic_minimum_setpoint": "Activeert de dynamische aanpassing van de minimale instelwaarde op basis van de retourtemperatuur van de ketel, wat ook helpt te identificeren of er kleppen gesloten zijn.",
               "maximum_consumption": "Het maximale gasverbruik wanneer de ketel actief is.",
               "maximum_relative_modulation": "Vertegenwoordigt het hoogste modulatieniveau voor een efficiënt verwarmingssysteem.",

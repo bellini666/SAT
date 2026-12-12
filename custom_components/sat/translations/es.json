@@ -219,6 +219,7 @@
             "name": "Avanzadas",
             "data": {
               "climate_valve_offset": "Compensación de la Válvula Climática",
+              "room_tolerance": "Tolerancia de la habitación",
               "dynamic_minimum_setpoint": "Punto de Ajuste Mínimo Dinámico (Experimental)",
               "force_pulse_width_modulation": "Forzar Modulación de Ancho de Pulso",
               "maximum_consumption": "Consumo Máximo",
@@ -235,6 +236,7 @@
             },
             "data_description": {
               "climate_valve_offset": "Compensación para ajustar el grado de apertura de la válvula climática.",
+              "room_tolerance": "Cuánto por debajo del objetivo una habitación sigue contando como satisfecha. Si se deja vacío, cada habitación usa el atributo tolerance de su termostato, o cero si no lo tiene.",
               "dynamic_minimum_setpoint": "Activa el ajuste dinámico del punto de consigna mínimo basado en la temperatura de retorno de la caldera, lo que también ayuda a identificar si alguna válvula está cerrada.",
               "maximum_consumption": "El consumo máximo de gas cuando la caldera está activa.",
               "maximum_relative_modulation": "Representa el nivel más alto de modulación para un sistema de calefacción eficiente.",

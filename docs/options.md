@@ -51,6 +51,7 @@ This section is collapsed by default.
 - **Force Pulse Width Modulation**: always use [low-load cycles](how-it-works.md#low-load-control), even when the boiler could hold the temperature itself. OTGW only.
 - **Minimum Consumption** and **Maximum Consumption**: your boiler's gas use at its lowest and highest power, from its manual. SAT uses them to estimate gas consumption.
 - **Climate valve offset**: for room thermostats that don't report whether they're heating. A room counts as wanting heat while it's at least this much below its target (default 0).
+- **Room tolerance**: shown when rooms are configured. How far below its target a room still counts as on target. When empty, each room uses the `tolerance` attribute of its thermostat (Better Thermostat has one), or 0 without it.
 - **Target Temperature Step**: the step for SAT's target temperature (default 0.5 °C).
 - **Maximum Relative Modulation**: caps the boiler's power, in percent (default 100).
 - **Sample Time**: the shortest time between two PID updates (default 1 minute).

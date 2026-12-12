@@ -54,6 +54,7 @@ async def test_volatile_climate_attributes_are_not_recorded(hass: HomeAssistant)
         "boiler_temperature_cold",
         "boiler_flame_timing",
         "error",
+        "error_effective",
         "integral",
         "derivative",
         "derivative_raw",

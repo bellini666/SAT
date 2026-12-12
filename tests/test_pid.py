@@ -234,6 +234,50 @@ def test_the_coasting_error_does_not_apply_with_demand(freezer: FrozenDateTimeFa
     assert pid.integral == pytest.approx(0.001 * 0.1 * 3600, abs=0.01)
 
 
+@pytest.mark.parametrize("error", [0.1, 0.3], ids=["deadband edge", "stalled"])
+def test_the_integral_does_not_rise_past_the_maximum_setpoint(
+    freezer: FrozenDateTimeFactory, error: float
+) -> None:
+    pid = create_pid(ki=0.001)
+    pid.maximum_setpoint = 40.3
+
+    run(pid, freezer, error, 7200, coasting=False)
+
+    assert pid.integral == pytest.approx(0.3, abs=0.03)
+    saturated = pid.integral
+
+    pid.coasting_error = -0.2
+    run(pid, freezer, -0.2, 3600, coasting=True)
+
+    assert pid.integral == pytest.approx(saturated - 0.001 * 0.1 * 3600, abs=1e-3)
+
+
+def test_an_error_that_saturates_the_output_is_not_integrated(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(kp=60.0, ki=0.001)
+    pid.maximum_setpoint = 45.0
+
+    step(pid, freezer, 0.1, seconds=600)
+
+    assert pid.proportional == 6.0
+    assert pid.integral == 0.0
+
+
+def test_leaving_saturation_does_not_integrate_the_saturated_time(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    pid = create_pid(ki=0.001)
+    pid.maximum_setpoint = 40.0
+    run(pid, freezer, 0.1, 7200, coasting=False)
+    assert pid.integral == 0.0
+
+    pid.maximum_setpoint = None
+    run(pid, freezer, 0.1, 300, coasting=False)
+
+    assert pid.integral == pytest.approx(0.001 * 0.1 * 300, abs=1e-3)
+
+
 def test_a_restored_pid_does_not_spread_the_downtime_change_over_one_sample(
     freezer: FrozenDateTimeFactory,
 ) -> None:
@@ -244,6 +288,14 @@ def test_a_restored_pid_does_not_spread_the_downtime_change_over_one_sample(
     pid.update(Error(SENSOR, 0.0, TARGET), heating_curve_value=40.0)
 
     assert pid.derivative == 0.0
+
+
+def test_a_restored_pid_resumes_from_the_effective_error() -> None:
+    pid = create_pid()
+
+    pid.restore(State("climate.test", "heat", {"error": 0.1, "error_effective": 0.0}))
+
+    assert pid.last_error == 0.0
 
 
 def test_a_restored_pid_ignores_invalid_values() -> None:
