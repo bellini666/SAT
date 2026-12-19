@@ -719,6 +719,10 @@
       "title": "Outside temperature is missing for {title}",
       "description": "{title} has had no outside temperature for over 10 minutes and handed the boiler back to the room thermostat. Check the outside temperature sensor or weather entity. SAT takes control back when it returns."
     },
+    "unresponsive_room": {
+      "title": "{room} doesn't warm up",
+      "description": "{title} raised the flow temperature by over 5 °C for {room}, but the room hasn't warmed up in 3 hours. Until it reaches its target, it no longer raises the flow for the whole house. Check its valve, thermostat and radiator: does the radiator cool when the valve is closed, does the valve pin move freely, and is a door or window left open? Recalibrating the valve often helps."
+    },
     "boiler_pressure": {
       "title": "Boiler pressure unhealthy",
       "description": "The boiler pressure for {name} is out of range or dropping fast (currently {pressure} bar). Check the system for leaks and top up the water pressure if needed."

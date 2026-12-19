@@ -8,6 +8,7 @@ from homeassistant.components.climate import PRESET_AWAY, HVACMode
 from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
 from homeassistant.components.template import DOMAIN as TEMPLATE_DOMAIN
 from homeassistant.core import State
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -16,13 +17,17 @@ from pytest_homeassistant.common import (
 
 from custom_components.sat.config_flow import SatFlowHandler
 from custom_components.sat.const import (
+    CONF_AUTOMATIC_GAINS,
+    CONF_DERIVATIVE,
     CONF_FORCE_PULSE_WIDTH_MODULATION,
     CONF_HEATING_CURVE_COEFFICIENT,
     CONF_HEATING_SYSTEM,
+    CONF_INTEGRAL,
     CONF_MAXIMUM_SETPOINT,
     CONF_MINIMUM_SETPOINT,
     CONF_MODE,
     CONF_OUTSIDE_SENSOR_ENTITY_ID,
+    CONF_PROPORTIONAL,
     CONF_RADIATORS,
     CONF_ROOM_TOLERANCE,
     CONF_ROOMS,
@@ -37,6 +42,8 @@ from custom_components.sat.errors import Error
 from tests.const import DEFAULT_USER_DATA
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from freezegun.api import FrozenDateTimeFactory
     from homeassistant.core import HomeAssistant
 
@@ -241,7 +248,10 @@ IDLE_RADIATOR = {"hvac_action": "idle", "temperature": 21.0, "current_temperatur
 
 
 async def setup_rooms(
-    hass: HomeAssistant, data: dict[str, Any] | None = None, options: dict[str, Any] | None = None
+    hass: HomeAssistant,
+    data: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
+    version: int = 1,
 ) -> MockConfigEntry:
     hass.states.async_set("sensor.test_inside_sensor", "20.9")
     hass.states.async_set("sensor.test_outside_sensor", "9.9")
@@ -250,6 +260,7 @@ async def setup_rooms(
         domain=DOMAIN,
         data={**DEFAULT_USER_DATA, CONF_ROOMS: [ROOM], **(data or {})},
         options=options or {},
+        version=version,
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -498,17 +509,19 @@ def set_house(
     living_room: float,
     rooms: list[float | None],
     *,
-    heating: bool,
+    heating: bool | tuple[bool, ...],
     targets: tuple[float, ...] = (21.0,) * len(ROOMS),
     tolerance: float | None = None,
+    outside: float = 9.9,
 ) -> None:
     """Set the errors of the valveless main climate and of each room, None for no reading."""
-    for room, error, target in zip(ROOMS, rooms, targets, strict=True):
+    valves = heating if isinstance(heating, tuple) else (heating,) * len(ROOMS)
+    for room, error, target, valve in zip(ROOMS, rooms, targets, valves, strict=True):
         hass.states.async_set(
             room,
             HVACMode.HEAT,
             {
-                "hvac_action": "heating" if heating else "idle",
+                "hvac_action": "heating" if valve else "idle",
                 "temperature": target,
                 "current_temperature": None if error is None else round(target - error, 2),
                 **({} if tolerance is None else {"tolerance": tolerance}),
@@ -517,16 +530,23 @@ def set_house(
         )
 
     hass.states.async_set("sensor.test_inside_sensor", str(21.0 - living_room), force_update=True)
-    hass.states.async_set("sensor.test_outside_sensor", "9.9", force_update=True)
+    hass.states.async_set("sensor.test_outside_sensor", str(outside), force_update=True)
 
 
 async def setup_house(
-    hass: HomeAssistant, options: dict[str, Any] | None = None, tolerance: float | None = None
+    hass: HomeAssistant,
+    options: dict[str, Any] | None = None,
+    tolerance: float | None = None,
+    version: int = 1,
+    data: dict[str, Any] | None = None,
 ) -> MockConfigEntry:
     set_house(hass, -2.5, [0.0] * len(ROOMS), heating=False, tolerance=tolerance)
     hass.states.async_set("climate.radiator", HVACMode.HEAT, IDLE_RADIATOR)
     entry = await setup_rooms(
-        hass, {CONF_RADIATORS: ["climate.radiator"], CONF_ROOMS: ROOMS}, options
+        hass,
+        {CONF_RADIATORS: ["climate.radiator"], CONF_ROOMS: ROOMS, **(data or {})},
+        options,
+        version,
     )
     await entry.runtime_data.coordinator.async_set_boiler_temperature(40)
     await entry.runtime_data.climate.async_set_target_temperature(21.0)
@@ -798,6 +818,236 @@ async def test_integral_does_not_wind_up_at_the_maximum_setpoint(
 
     # The first coasting tick only moves the anchor off the heating period
     assert climate.pid.integral == pytest.approx(3.0 - climate.pid.ki * 0.1 * 3000, abs=1e-3)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+IN_BAND = 0.05
+
+# Integral only, fast enough that the flow rises by 5 °C within hours at the deadband edge
+FAST_INTEGRAL = {
+    CONF_AUTOMATIC_GAINS: False,
+    CONF_PROPORTIONAL: "0",
+    CONF_INTEGRAL: "0.005",
+    CONF_DERIVATIVE: "0",
+    CONF_MAXIMUM_SETPOINT: 75,
+}
+
+
+async def start_house(
+    hass: HomeAssistant,
+    integral: float = 0.0,
+    options: dict[str, Any] | None = None,
+) -> MockConfigEntry:
+    entry = await setup_house(hass, options, tolerance=0.1)
+    climate = entry.runtime_data.climate
+    climate.pid.restore(
+        State(
+            climate.entity_id,
+            HVACMode.HEAT,
+            {"integral": integral, "heating_curve": climate.heating_curve.value},
+        )
+    )
+
+    return entry
+
+
+def house_holder(
+    hass: HomeAssistant, climate: SatClimate, freezer: FrozenDateTimeFactory
+) -> Callable[..., Awaitable[None]]:
+    async def hold(
+        minutes: int,
+        rooms: list[float | None],
+        heating: bool | tuple[bool, ...] = False,
+        targets: tuple[float, ...] = (21.0,) * len(ROOMS),
+        outside: float = 9.9,
+    ) -> None:
+        for _ in range(minutes // 5):
+            freezer.tick(timedelta(minutes=5))
+            set_house(
+                hass,
+                -2.5,
+                rooms,
+                heating=heating,
+                targets=targets,
+                tolerance=0.1,
+                outside=outside,
+            )
+            await climate.async_control_heating_loop()
+
+    return hold
+
+
+ROOM_0_HEATING = (True, False, False, False)
+
+
+async def test_a_dip_below_the_band_shorter_than_a_heat_up_keeps_the_integral(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await start_house(hass, integral=3.0)
+    climate = entry.runtime_data.climate
+    hold = house_holder(hass, climate, freezer)
+
+    await hold(20, [0.2, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING)
+    assert climate.valves_open is True
+    assert climate.max_error.value == pytest.approx(0.1)
+    await hold(60, [0.0, IN_BAND, IN_BAND, IN_BAND])
+
+    assert climate.pid.integral == 3.0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_dip_below_the_band_raises_the_integral_once_it_outlasts_a_heat_up(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await start_house(hass)
+    climate = entry.runtime_data.climate
+    hold = house_holder(hass, climate, freezer)
+
+    await hold(45, [0.2, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING)
+    assert climate.pid.integral == 0.0
+
+    await hold(15, [0.2, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING)
+    assert climate.pid.integral == pytest.approx(climate.pid.ki * 0.1 * 15 * 60, abs=1e-3)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_rooms_taking_turns_with_short_dips_keep_the_integral(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await start_house(hass, integral=3.0)
+    climate = entry.runtime_data.climate
+    hold = house_holder(hass, climate, freezer)
+
+    for cycle in range(12):
+        dips = [IN_BAND] * len(ROOMS)
+        dips[cycle % 2] = 0.3 if cycle % 4 < 2 else 0.2
+        valves = tuple(index == cycle % 2 for index in range(len(ROOMS)))
+        await hold(35, dips, valves)
+        await hold(85, [0.0, 0.0, IN_BAND, IN_BAND])
+
+    assert climate.pid.integral == 3.0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_room_that_more_flow_does_not_warm_stops_raising_the_integral(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await start_house(hass, options=FAST_INTEGRAL)
+    climate = entry.runtime_data.climate
+    hold = house_holder(hass, climate, freezer)
+    issues = ir.async_get(hass)
+    issue_id = f"unresponsive_room_{entry.entry_id}_{ROOMS[0]}"
+
+    while not climate.compute_extra_state_attributes()["unresponsive_rooms"]:
+        await hold(5, [0.2, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING)
+        assert climate.pid.integral < 6.0
+
+    flagged = climate.pid.integral
+    assert flagged >= 5.0
+    assert climate.compute_extra_state_attributes()["unresponsive_rooms"] == [ROOMS[0]]
+    assert climate.max_error.value == 0.0
+    assert issues.async_get_issue(DOMAIN, issue_id) is not None
+
+    await hold(120, [0.2, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING)
+    assert climate.pid.integral == flagged
+
+    await hold(5, [0.1, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING)
+    assert climate.compute_extra_state_attributes()["unresponsive_rooms"] == []
+    assert issues.async_get_issue(DOMAIN, issue_id) is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_an_unresponsive_room_is_driven_again_after_a_target_change(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await start_house(hass, options=FAST_INTEGRAL)
+    climate = entry.runtime_data.climate
+    hold = house_holder(hass, climate, freezer)
+
+    while not climate.compute_extra_state_attributes()["unresponsive_rooms"]:
+        await hold(5, [0.2, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING)
+        assert climate.pid.integral < 6.0
+
+    await hold(5, [0.2, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING, targets=(21.5, *(21.0,) * 3))
+
+    assert climate.compute_extra_state_attributes()["unresponsive_rooms"] == []
+    assert climate.max_error.value == pytest.approx(0.1)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_shortfall_the_rooms_slowly_recover_from_is_learned(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await start_house(hass, options=FAST_INTEGRAL)
+    climate = entry.runtime_data.climate
+    hold = house_holder(hass, climate, freezer)
+
+    for error in (0.6, 0.5, 0.4, 0.3):
+        await hold(150, [error] * len(ROOMS), heating=True)
+
+    assert climate.compute_extra_state_attributes()["unresponsive_rooms"] == []
+    assert climate.pid.integral > 10.0
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("quiet_minutes", "pulls"), [(0, True), (120, False)], ids=["just heated", "heated 2 h ago"]
+)
+async def test_an_overshoot_right_after_heating_pulls_the_integral(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, quiet_minutes: int, pulls: bool
+) -> None:
+    entry = await start_house(hass, integral=3.0)
+    climate = entry.runtime_data.climate
+    hold = house_holder(hass, climate, freezer)
+
+    await hold(20, [0.1, IN_BAND, IN_BAND, IN_BAND], ROOM_0_HEATING)
+    await hold(quiet_minutes, [0.0, IN_BAND, IN_BAND, IN_BAND])
+    start = climate.pid.integral
+    await hold(120, [-1.0, IN_BAND, IN_BAND, IN_BAND])
+
+    assert climate.valves_open is False
+    cap = climate.pid.ki * 0.1 * 120 * 60
+    if pulls:
+        assert start - cap - 1e-3 <= climate.pid.integral < start - cap * 0.9
+    else:
+        assert climate.pid.integral == start
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_room_cold_by_day_and_overshooting_by_night_does_not_ratchet_the_integral(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    # A current entry skips the migration that puts old ones on the classic gains, and that fills
+    # in the minimum setpoint
+    entry = await setup_house(
+        hass,
+        {CONF_HEATING_CURVE_COEFFICIENT: 2.2, CONF_MAXIMUM_SETPOINT: 56},
+        tolerance=0.1,
+        version=SatFlowHandler.VERSION,
+        data={CONF_MINIMUM_SETPOINT: 10},
+    )
+    climate = entry.runtime_data.climate
+    hold = house_holder(hass, climate, freezer)
+    targets = (22.0, 22.0, 21.0, 21.0)
+    others = [IN_BAND, IN_BAND, IN_BAND]
+
+    # The office sits at 21.7 with its valve open by day and coasts up to 23.5 overnight, the
+    # other rooms rest in their band
+    integrals, setpoints, flagged = [], [], False
+    for _ in range(4):
+        for _ in range(16 * 4):
+            await hold(15, [0.3, *others], ROOM_0_HEATING, targets=targets, outside=7.5)
+            integrals.append(climate.pid.integral)
+            setpoints.append(climate.requested_setpoint)
+            flagged |= climate.compute_extra_state_attributes()["unresponsive_rooms"] == [ROOMS[0]]
+
+        await hold(8 * 60, [-1.5, *others], targets=targets, outside=6.5)
+        integrals.append(climate.pid.integral)
+
+    assert flagged
+    assert max(integrals) <= 6.0
+    assert integrals[-1] <= integrals[len(integrals) // 4] + 0.01
+    assert max(setpoints) < 50.0
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
