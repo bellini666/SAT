@@ -3,7 +3,7 @@ from __future__ import annotations
 from time import time
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.components.climate import HVACMode
+from homeassistant.components.climate import HVACAction, HVACMode
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 
 from .const import CONF_ROOM_TOLERANCE, CONF_ROOMS
@@ -25,6 +25,20 @@ if TYPE_CHECKING:
     from .pid import PID
 
 SENSOR_TEMPERATURE_ID = "sensor_temperature_id"
+
+# A thermostat in a tolerance band opens below it, and its radiator takes 10 to 30 minutes to warm
+# the room back: a dip shorter than one full heat-up and the room's response is a normal cycle
+DEMAND_DEBOUNCE_SECONDS = 2700
+
+# A radiator keeps giving off heat for about an hour after its valve closes
+HEATING_OVERSHOOT_SECONDS = 5400
+
+# About 5 °C more flow raises a radiator's output by 10 to 15 %, which a room on its own heat
+# shows within hours by at least one sensor step
+UNRESPONSIVE_INTEGRAL_RISE = 5.0
+UNRESPONSIVE_SECONDS = 3 * 3600
+UNRESPONSIVE_TIMEOUT_SECONDS = 12 * 3600
+UNRESPONSIVE_IMPROVEMENT = 0.1
 
 
 def is_heating_blocked(state: State) -> bool:
@@ -55,6 +69,11 @@ class Area:
         self.target_changed_at: float | None = None
         self._observed_target: float | None = None
         self.cooling_to_target: bool = False
+        self.unresponsive_since: float | None = None
+        self._demand_since: float | None = None
+        self._heated_at: float | None = None
+        self._overshoot_since: float | None = None
+        self._response: tuple[float, float, float] | None = None
 
     @property
     def id(self) -> str:
@@ -137,6 +156,82 @@ class Area:
             error.entity_id, round(max(error.value - self.tolerance, 0.0), 2), error.current
         )
 
+    @property
+    def overshoot_after_heating(self) -> bool:
+        """Return whether the room went over target within a radiator's run-on of heating to it."""
+        return (
+            self._overshoot_since is not None
+            and self._heated_at is not None
+            and self._overshoot_since - self._heated_at <= HEATING_OVERSHOOT_SECONDS
+        )
+
+    def drives_integral(self, now: float) -> bool:
+        """Return whether the room's demand has lasted long enough to raise the integral."""
+        return (
+            self._demand_since is not None and now - self._demand_since >= DEMAND_DEBOUNCE_SECONDS
+        )
+
+    def track_demand(self, now: float, integral: float) -> None:
+        """Follow the room's demand and flag it when more flow no longer warms it.
+
+        The flag clears when the room reaches its band, on a target change, while the room reports
+        no reading, or after a timeout.
+        """
+        if (error := self.error) is None or error.current is None or (state := self.state) is None:
+            self._demand_since = None
+            self._overshoot_since = None
+            self._response = None
+            self.unresponsive_since = None
+            return
+
+        raw_error = self.raw_error
+        below_target = raw_error is not None and raw_error.value > 0
+        action = state.attributes.get("hvac_action")
+        heating = below_target if action is None else action == HVACAction.HEATING
+        if heating and below_target:
+            self._heated_at = now
+
+        if error.value >= 0:
+            self._overshoot_since = None
+        elif self._overshoot_since is None:
+            self._overshoot_since = now
+
+        if error.value <= 0:
+            self._demand_since = None
+            self._response = None
+            self.unresponsive_since = None
+            return
+
+        if self._demand_since is None:
+            self._demand_since = now
+
+        if self.unresponsive_since is not None:
+            if now - self.unresponsive_since < UNRESPONSIVE_TIMEOUT_SECONDS:
+                return
+
+            self.unresponsive_since = None
+            self._response = None
+
+        if not heating:
+            self._response = None
+            return
+
+        if (
+            self._response is None
+            or round(self._response[1] - error.value, 3) >= UNRESPONSIVE_IMPROVEMENT
+        ):
+            self._response = (now, error.value, integral)
+            return
+
+        started, start_error, baseline = self._response
+        if integral < baseline:
+            self._response = (started, start_error, integral)
+        elif (
+            now - started >= UNRESPONSIVE_SECONDS
+            and integral - baseline >= UNRESPONSIVE_INTEGRAL_RISE
+        ):
+            self.unresponsive_since = now
+
     async def async_added_to_hass(self, hass: HomeAssistant) -> None:
         self._hass = hass
 
@@ -152,6 +247,8 @@ class Area:
                 self._observed_target is not None and target < self._observed_target
             )
             self._observed_target = target
+            self.unresponsive_since = None
+            self._response = None
 
         if (
             self.cooling_to_target
@@ -188,8 +285,18 @@ class Areas:
 
     @property
     def errors(self) -> Errors:
-        """Return a list of all the error values for all areas."""
-        return Errors([area.error for area in self._areas if area.error is not None])
+        """Return the error of each area, with a room that more flow no longer warms on target."""
+        errors = Errors()
+        for area in self._areas:
+            if (error := area.error) is None:
+                continue
+
+            if area.unresponsive_since is not None and error.value > 0:
+                error = Error(error.entity_id, 0.0, error.current)
+
+            errors.add(error)
+
+        return errors
 
     @property
     def raw_errors(self) -> Errors:

@@ -299,6 +299,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self._curve_target_changed_at = 0.0
         self._flame_last_active: float | None = None
         self._curve_advice_sample: HeatingCurveAdviceSample | None = None
+        self._unresponsive_rooms: set[str] = set()
 
         # System Configuration
         self._attr_name = None
@@ -506,6 +507,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             self._sensor_stale_unsub = None
 
         self._async_update_missing_input_issues(inside=False, outside=False)
+        for room in self._unresponsive_rooms:
+            ir.async_delete_issue(self.hass, DOMAIN, self._unresponsive_room_issue_id(room))
         await self.curve_advisor.async_will_remove_from_hass()
 
         if self._window_sensor_handle is not None:
@@ -752,6 +755,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 inside_temperature, self.current_humidity
             ),
             "valves_open": self.valves_open,
+            "unresponsive_rooms": sorted(self._unresponsive_rooms),
             "heating_curve": self.heating_curve.value,
             "requested_setpoint": self.requested_setpoint,
             "minimum_setpoint": self.minimum_setpoint_value,
@@ -804,6 +808,39 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 translation_key=f"missing_{name}_temperature",
                 translation_placeholders={"title": self._config_entry.title},
             )
+
+    def _unresponsive_room_issue_id(self, room: str) -> str:
+        return f"unresponsive_room_{self._config_entry.entry_id}_{room}"
+
+    @callback
+    def _async_update_unresponsive_rooms(self) -> None:
+        """Raise a repair issue for each room that more flow no longer warms, and clear the rest."""
+        rooms = {area.id for area in self.areas.pids.areas if area.unresponsive_since is not None}
+
+        for room in self._unresponsive_rooms - rooms:
+            _LOGGER.info("%s is no longer marked unresponsive.", room)
+            ir.async_delete_issue(self.hass, DOMAIN, self._unresponsive_room_issue_id(room))
+
+        for room in rooms - self._unresponsive_rooms:
+            _LOGGER.warning(
+                "%s doesn't warm up despite a higher flow, it no longer raises the integral.", room
+            )
+            state = self.hass.states.get(room)
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                self._unresponsive_room_issue_id(room),
+                config_entry_id=self._config_entry.entry_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="unresponsive_room",
+                translation_placeholders={
+                    "title": self._config_entry.title,
+                    "room": state.name if state is not None else room,
+                },
+            )
+
+        self._unresponsive_rooms = rooms
 
     @callback
     def _async_update_sensor_values(self) -> None:
@@ -1242,6 +1279,11 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         now = time()
         for area in self.areas.pids.areas:
             area.pid.settling = area.track_target(now)
+            # The rooms drive nothing in eco mode
+            if self._heating_mode != HEATING_MODE_ECO:
+                area.track_demand(now, self.pid.integral)
+
+        self._async_update_unresponsive_rooms()
 
         driving_area = self.areas.get(self.max_error.entity_id)
         self.pid.settling = now - self._curve_target_changed_at < HEATING_CURVE_SETTLE_SECONDS or (
@@ -1265,7 +1307,39 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             for error in self.errors
             if error.entity_id != self.entity_id and error.current is not None
         ]
-        self.pid.coasting_error = median(room_errors) if room_errors and self.error <= 0 else None
+        coasting_error = median(room_errors) if room_errors and self.error <= 0 else None
+
+        # A room over target right after its own valve closed says the supply was too high, not
+        # that the sun or cooking heated it, so it pulls at the deadband edge however far it went.
+        # A room still below its band says the supply is not too high everywhere.
+        overshoots = [
+            max(error.value, -DEADBAND)
+            for error in self.errors
+            if error.value < 0
+            and error.entity_id not in cooling
+            and (area := self.areas.get(error.entity_id)) is not None
+            and area.overshoot_after_heating
+        ]
+        if (
+            coasting_error is not None
+            and overshoots
+            and max(room_errors) <= 0
+            and not -2 * DEADBAND <= coasting_error < min(overshoots)
+        ):
+            coasting_error = min(overshoots)
+
+        self.pid.coasting_error = coasting_error
+
+        # A room's dip raises the integral only once it outlasts a normal thermostat cycle; until
+        # then it counts as on target
+        self.pid.integral_error = max(
+            0.0
+            if error.value > 0
+            and (area := self.areas.get(error.entity_id)) is not None
+            and not area.drives_integral(now)
+            else error.value
+            for error in self.errors
+        )
 
     def _async_control_pid(self, *, reset: bool = False, force: bool = False) -> None:
         """Control the PID controller."""

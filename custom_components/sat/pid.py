@@ -88,6 +88,7 @@ class PID:
         self.integral_held: bool = False
         self.coasting: bool = False
         self.coasting_error: float | None = None
+        self.integral_error: float | None = None
         self.settling: bool = False
         self.integral_paused: bool = False
         self.maximum_setpoint: float | None = None
@@ -213,14 +214,18 @@ class PID:
         ):
             self._stall = (monotonic(), error.value)
 
+        # The integral learns from demand that persisted, which may sit below the error the
+        # proportional term reacts to
+        if self.coasting and self.coasting_error is not None:
+            signal = self.coasting_error
+        elif self.integral_error is not None:
+            signal = self.integral_error
+        else:
+            signal = error.value
+
         # Without demand the error carries no information, and a held period must not
         # turn into one large delta_time once the integral moves again. Past two deadbands
         # over target something besides the boiler heats the room (sun, cooking).
-        signal = (
-            self.coasting_error
-            if self.coasting and self.coasting_error is not None
-            else error.value
-        )
         if self.integral_held or (self.coasting and not -2 * self._deadband <= signal < 0):
             self._last_interval_updated = monotonic()
             return

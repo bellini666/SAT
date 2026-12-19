@@ -44,6 +44,12 @@ It holds for 30 minutes after a target change, while the boiler heats hot water,
 
 A room thermostat with a `tolerance` attribute, such as Better Thermostat, stops heating at target and starts again only below target minus the tolerance. SAT counts a room inside that band as on target, and a colder room only by how far it is below the band. A room above target keeps its full error. The main thermostat's room has no band.
 
+A room's radiator takes a while to warm it back up, so a room below target only raises the integral after it has stayed there for 45 minutes. A shorter dip is a normal heating cycle. The proportional part still reacts right away.
+
+When every valve is closed, a room that went over target within 90 minutes of heating counts as a sign that the flow was too warm, however far over target it went. It pulls the integral down at the same capped rate, unless another room is still below its band. An overshoot without recent heating still counts as sun or cooking.
+
+If the integral rose by 5 °C while a heating room stayed below target for 3 hours without warming by 0.1 °C, SAT marks the room as unresponsive. Until the room reaches its band, its target changes, its thermostat goes off or unavailable, or 12 hours pass, it counts as on target and doesn't raise the flow for the whole house. The SAT climate lists it in `unresponsive_rooms`, and a repair asks you to check its valve, thermostat and radiator.
+
 With several rooms, the [Heating Mode](options.md#general) decides which rooms SAT listens to.
 
 ## Low-load control
