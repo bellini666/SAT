@@ -49,6 +49,8 @@ from .minimum_setpoint import minimum_setpoint_store
 from .mqtt import mqtt_store
 from .mqtt.ems import SatEmsMqttCoordinator
 from .mqtt.opentherm import SatOpenThermMqttCoordinator
+from .preheat import preheat_store
+from .room_balance import room_balance_store
 from .services import async_setup_services
 from .wind_sensitivity import wind_sensitivity_store
 
@@ -166,6 +168,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: SatConfigEntry) -> None
         ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
     await curve_advisor_store(hass, entry.entry_id).async_remove()
     await wind_sensitivity_store(hass, entry.entry_id).async_remove()
+    await room_balance_store(hass, entry.entry_id).async_remove()
+    await preheat_store(hass, entry.entry_id).async_remove()
 
     mqtt_coordinators = {
         MODE_MQTT_EMS: SatEmsMqttCoordinator,

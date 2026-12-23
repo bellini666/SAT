@@ -1,0 +1,182 @@
+blueprint:
+  name: SAT Adaptive Preheat
+  description: >
+    Start heating early so the room reaches the target temperature at the
+    chosen time or the start of the next calendar event. The lead time comes
+    from how fast SAT has seen the room recover at similar outside
+    temperatures, using the forecast when a weather entity is configured.
+    Falls back to a configurable rate while SAT is still learning.
+  domain: automation
+  source_url: https://github.com/bellini666/SAT/blob/main/blueprints/automation/sat/adaptive_preheat.yaml
+  input:
+    climate_entity:
+      name: SAT thermostat
+      selector:
+        entity:
+          filter:
+            domain: climate
+            integration: sat
+    room_entity:
+      name: Room
+      description: >
+        A climate entity configured as a room in SAT, to preheat that room
+        with its own learned rate. Leave empty for the SAT thermostat itself.
+      default: ""
+      selector:
+        entity:
+          filter:
+            domain: climate
+    ready_time:
+      name: Ready time
+      description: The time at which the room should be at temperature.
+      default: "07:00:00"
+      selector:
+        time: {}
+    weekdays:
+      name: Days
+      description: The days on which the room should be at temperature.
+      default: [mon, tue, wed, thu, fri, sat, sun]
+      selector:
+        select:
+          multiple: true
+          options:
+            - label: Monday
+              value: mon
+            - label: Tuesday
+              value: tue
+            - label: Wednesday
+              value: wed
+            - label: Thursday
+              value: thu
+            - label: Friday
+              value: fri
+            - label: Saturday
+              value: sat
+            - label: Sunday
+              value: sun
+    calendar_entity:
+      name: Calendar
+      description: >
+        Use the start of the next event on this calendar instead of the ready
+        time. Without an upcoming event nothing is heated. A calendar shows
+        one event at a time, so an event that starts while another is still
+        running is missed. Leave empty to use the ready time.
+      default: ""
+      selector:
+        entity:
+          filter:
+            domain: calendar
+    preset:
+      name: Preset
+      description: >
+        Heat to the temperature of this SAT preset instead of the target
+        temperature. The SAT thermostat is switched to the preset; a room is
+        set to the temperature it has under the preset. Leave empty to use
+        the target temperature.
+      default: ""
+      selector:
+        select:
+          options:
+            - label: Home
+              value: home
+            - label: Away
+              value: away
+            - label: Sleep
+              value: sleep
+            - label: Comfort
+              value: comfort
+            - label: Activity
+              value: activity
+    target_temperature:
+      name: Target temperature
+      default: 20.0
+      selector:
+        number:
+          min: 5
+          max: 30
+          step: 0.5
+          unit_of_measurement: "°C"
+    fallback_rate:
+      name: Fallback warm-up rate
+      description: Used while SAT has not learned a recovery rate yet.
+      default: 1.0
+      selector:
+        number:
+          min: 0.1
+          max: 5
+          step: 0.1
+          unit_of_measurement: "°C/h"
+
+variables:
+  climate_entity: !input climate_entity
+  room_entity: !input room_entity
+  ready_time: !input ready_time
+  weekdays: !input weekdays
+  calendar_entity: !input calendar_entity
+  preset: !input preset
+  target_temperature: !input target_temperature
+  fallback_rate: !input fallback_rate
+  target_entity: "{{ room_entity if room_entity else climate_entity }}"
+  ready: >
+    {% if calendar_entity %}
+      {% set start = state_attr(calendar_entity, 'start_time') %}
+      {{ as_local(as_datetime(start)).isoformat() if start else '' }}
+    {% else %}
+      {% set clock = today_at(ready_time) %}
+      {{ (clock if clock > now() else clock + timedelta(days=1)).isoformat() }}
+    {% endif %}
+  ready_day: "{{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][as_datetime(ready).weekday()] if ready else '' }}"
+
+triggers:
+  - trigger: time_pattern
+    minutes: "/5"
+
+conditions:
+  - condition: template
+    value_template: "{{ ready != '' and ready_day in weekdays and now() < as_datetime(ready) < now() + timedelta(days=1) }}"
+
+actions:
+  - action: sat.estimate_preheat
+    target:
+      entity_id: !input climate_entity
+    data:
+      room: "{{ room_entity }}"
+      preset: "{{ preset }}"
+      ready_time: "{{ ready }}"
+      target_temperature: !input target_temperature
+    response_variable: response
+  - variables:
+      target: "{{ response[climate_entity].target_temperature }}"
+      deficit: >
+        {% set current = state_attr(target_entity, 'current_temperature') %}
+        {{ [target - current, 0] | max if current is not none and target is not none else 0 }}
+      lead_minutes: >
+        {% set learned = response[climate_entity].lead_minutes %}
+        {% set lead = learned if learned is not none else (deficit / fallback_rate * 60) | round(0, 'ceil') %}
+        {# At least one trigger has to fall within the lead time, also for a room that is still warm #}
+        {{ [lead, 5] | max }}
+      # Compares the preset too, because the rooms can be colder than the main target
+      reached: >
+        {% set current_target = state_attr(target_entity, 'temperature') | float(0) %}
+        {{ current_target > target or (current_target == target
+           and (preset == '' or room_entity != '' or state_attr(climate_entity, 'preset_mode') == preset)) }}
+  - condition: template
+    value_template: "{{ not reached and as_datetime(ready) - timedelta(minutes=lead_minutes) <= now() }}"
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ preset != '' and room_entity == '' }}"
+        sequence:
+          - action: climate.set_preset_mode
+            target:
+              entity_id: !input climate_entity
+            data:
+              preset_mode: "{{ preset }}"
+    default:
+      - action: climate.set_temperature
+        target:
+          entity_id: "{{ target_entity }}"
+        data:
+          temperature: "{{ target }}"
+
+mode: single

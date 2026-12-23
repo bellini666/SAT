@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections import deque
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from statistics import median
 from typing import TYPE_CHECKING, NotRequired, TypedDict, override
 
@@ -23,13 +24,14 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-RECOMMENDATION_WINDOW_SECONDS = 7 * 24 * 60 * 60
+RECOMMENDATION_WINDOW_DAYS = 28
+RECOMMENDATION_SAMPLE_WINDOW_SECONDS = 7 * 24 * 60 * 60
 RECOMMENDATION_SAMPLE_INTERVAL_SECONDS = 60.0
 RECOMMENDATION_COEFFICIENT_SETTLE_SECONDS = 3 * 60 * 60
-RECOMMENDATION_MINIMUM_DAYS = 2
-RECOMMENDATION_HIGH_CONFIDENCE_DAYS = 3
-RECOMMENDATION_MINIMUM_SAMPLES = 180
+RECOMMENDATION_MINIMUM_DAYS = 5
+RECOMMENDATION_HIGH_CONFIDENCE_DAYS = 10
 RECOMMENDATION_MINIMUM_DAILY_SAMPLES = 60
+RECOMMENDATION_MINIMUM_SAMPLES = RECOMMENDATION_MINIMUM_DAYS * RECOMMENDATION_MINIMUM_DAILY_SAMPLES
 RECOMMENDATION_MINIMUM_SHAPE = 4.0
 RECOMMENDATION_MAXIMUM_ERROR_CELSIUS = 0.2
 RECOMMENDATION_STEADY_WINDOW_SECONDS = 1800
@@ -40,6 +42,7 @@ RECOMMENDATION_HOLD_TOLERANCE = 0.2
 RECOMMENDATION_MINIMUM_STEP_LIMIT = 0.5
 RECOMMENDATION_RELATIVE_STEP_LIMIT = 0.5
 RECOMMENDATION_AGREEMENT_THRESHOLD = 2 / 3
+RECOMMENDATION_HIGH_CONFIDENCE_AGREEMENT = 0.8
 
 HEATING_CURVE_SETTLE_SECONDS = 1800.0
 
@@ -59,10 +62,18 @@ class HeatingCurveAdviceSampleData(TypedDict):
     wind_entity_id: NotRequired[str]
 
 
+class HeatingCurveDailyEstimateData(TypedDict):
+    sample_count: int
+    coefficient: float
+    shape: float
+    wind_speed: float | None
+
+
 class HeatingCurveAdvisorData(TypedDict):
     coefficient: float
     coefficient_changed_at: float | None
     samples: list[HeatingCurveAdviceSampleData]
+    days: NotRequired[dict[str, HeatingCurveDailyEstimateData]]
 
 
 class HeatingCurveAdvisorStore(Store[HeatingCurveAdvisorData]):
@@ -106,10 +117,11 @@ class HeatingCurveAdviceSample:
 
 @dataclass(frozen=True, slots=True)
 class HeatingCurveDailyEstimate:
-    """Coefficient delta implied by the samples recorded on a single day."""
+    """Coefficient implied by the samples recorded on a single day."""
 
     sample_count: int
-    coefficient_delta: float
+    coefficient: float
+    shape: float
     wind_speed: float | None
 
 
@@ -143,8 +155,8 @@ class ErrorHistory:
         ):
             self._samples.popleft()
 
-    def holds_target(self) -> bool:
-        """Whether the error covered the whole window, stayed in a narrow range and near zero."""
+    def is_steady(self) -> bool:
+        """Whether the error covered the whole window and stayed in a narrow range."""
         minimum_samples = 3
         if (
             len(self._samples) < minimum_samples
@@ -155,9 +167,14 @@ class ErrorHistory:
 
         errors = [error for _, error in self._samples]
 
+        return max(errors) - min(errors) <= RECOMMENDATION_STEADY_RANGE_CELSIUS
+
+    def holds_target(self) -> bool:
+        """Whether the error held steady near zero."""
         return (
-            max(errors) - min(errors) <= RECOMMENDATION_STEADY_RANGE_CELSIUS
-            and abs(median(errors)) <= RECOMMENDATION_MAXIMUM_ERROR_CELSIUS
+            self.is_steady()
+            and abs(median(error for _, error in self._samples))
+            <= RECOMMENDATION_MAXIMUM_ERROR_CELSIUS
         )
 
 
@@ -172,7 +189,8 @@ class HeatingCurveAdvisor:
 
     Samples are grouped per day so a single unusual day cannot dominate the outcome:
     every qualifying day yields one estimate, weighted by shape within the day, and the
-    recommendation follows the median of those estimates.
+    recommendation follows the median of those estimates. An estimate outlives its samples,
+    and holds the implied coefficient itself, so it stays valid when the coefficient changes.
     """
 
     def __init__(self, coefficient: float) -> None:
@@ -182,20 +200,20 @@ class HeatingCurveAdvisor:
         self._coefficient_changed_at: float | None = None
         self._advice: HeatingCurveAdvice | None = None
         self._samples: deque[HeatingCurveAdviceSample] = deque()
+        self._days: dict[str, HeatingCurveDailyEstimate] = {}
 
     async def async_added_to_hass(self, hass: HomeAssistant, entry_id: str, now: float) -> None:
-        """Restore the recorded samples, or start the settle period after a coefficient change."""
+        """Restore the recorded samples and days, and settle again after a coefficient change."""
         self._store = curve_advisor_store(hass, entry_id)
 
-        if (data := await self._store.async_load()) is None:
-            return
-
-        if data.get("coefficient") != self._coefficient:
-            self._coefficient_changed_at = now
-            self._store.async_delay_save(self._data_to_save)
+        if not (data := await self._store.async_load()):
             return
 
         self._coefficient_changed_at = data.get("coefficient_changed_at")
+        self._days = {
+            day: HeatingCurveDailyEstimate(**estimate)
+            for day, estimate in data.get("days", {}).items()
+        }
         self._samples = deque(
             HeatingCurveAdviceSample(
                 shape=sample["shape"],
@@ -209,6 +227,19 @@ class HeatingCurveAdvisor:
             )
             for sample in data.get("samples", [])
         )
+
+        if coefficient_change := self._coefficient - data["coefficient"]:
+            # Each correction as it would have been on the new curve
+            self._samples = deque(
+                replace(
+                    sample, correction=sample.correction - coefficient_change / 4 * sample.shape
+                )
+                for sample in self._samples
+            )
+            self._coefficient_changed_at = now
+            self._store.async_delay_save(self._data_to_save)
+
+        self._update_days()
         self._prune(now)
 
         _LOGGER.debug("Restored %d heating curve advisor samples.", len(self._samples))
@@ -226,8 +257,8 @@ class HeatingCurveAdvisor:
             return
 
         self._samples.append(sample)
+        self._update_days()
         self._prune(sample.timestamp)
-        self._advice = None
         if self._store is not None and (
             self._saved_at is None
             or sample.timestamp - self._saved_at >= STORAGE_SAVE_INTERVAL_SECONDS
@@ -236,8 +267,9 @@ class HeatingCurveAdvisor:
             self._store.async_delay_save(self._data_to_save)
 
     def clear(self) -> None:
-        """Drop every recorded sample."""
+        """Drop every recorded sample and day."""
         self._samples.clear()
+        self._days.clear()
         self._advice = None
 
         if self._store is not None:
@@ -267,7 +299,7 @@ class HeatingCurveAdvisor:
                 filled += 1
 
         if filled:
-            self._advice = None
+            self._update_days()
 
             if self._store is not None:
                 self._store.async_delay_save(self._data_to_save)
@@ -292,9 +324,51 @@ class HeatingCurveAdvisor:
             2,
         )
 
+    def _update_days(self) -> None:
+        """Keep the most complete estimate of every day.
+
+        The samples of the oldest day expire one by one, which must not erode its estimate.
+        """
+        grouped: dict[str, list[HeatingCurveAdviceSample]] = {}
+        for sample in self._samples:
+            day = dt_util.as_local(dt_util.utc_from_timestamp(sample.timestamp)).date().isoformat()
+            grouped.setdefault(day, []).append(sample)
+
+        for day, day_samples in grouped.items():
+            if (kept := self._days.get(day)) is not None and kept.sample_count > len(day_samples):
+                continue
+
+            coefficient_delta = weighted_median(
+                [sample.coefficient_delta for sample in day_samples],
+                [sample.shape for sample in day_samples],
+            )
+            if coefficient_delta is None:
+                continue
+
+            speeds = [sample.wind.speed for sample in day_samples if sample.wind is not None]
+            self._days[day] = HeatingCurveDailyEstimate(
+                sample_count=len(day_samples),
+                coefficient=clamp(
+                    self._coefficient + coefficient_delta, MINIMUM_COEFFICIENT, MAXIMUM_COEFFICIENT
+                ),
+                shape=float(median(sample.shape for sample in day_samples)),
+                wind_speed=round(float(median(speeds)), 1) if speeds else None,
+            )
+
+        self._advice = None
+
     def _prune(self, now: float) -> None:
-        while self._samples and self._samples[0].timestamp < now - RECOMMENDATION_WINDOW_SECONDS:
+        while (
+            self._samples
+            and self._samples[0].timestamp < now - RECOMMENDATION_SAMPLE_WINDOW_SECONDS
+        ):
             self._samples.popleft()
+
+        today = dt_util.as_local(dt_util.utc_from_timestamp(now)).date()
+        first_day = (today - timedelta(days=RECOMMENDATION_WINDOW_DAYS - 1)).isoformat()
+        self._days = {
+            day: estimate for day, estimate in sorted(self._days.items()) if day >= first_day
+        }
 
     async def async_will_remove_from_hass(self) -> None:
         """Write the samples recorded since the last save."""
@@ -318,69 +392,72 @@ class HeatingCurveAdvisor:
                 }
                 for sample in self._samples
             ],
+            "days": {
+                day: {
+                    "sample_count": estimate.sample_count,
+                    "coefficient": estimate.coefficient,
+                    "shape": estimate.shape,
+                    "wind_speed": estimate.wind_speed,
+                }
+                for day, estimate in self._days.items()
+            },
         }
 
     @property
     def advice(self) -> HeatingCurveAdvice:
         """Evaluate the recorded corrections into a recommendation."""
         if self._advice is None:
-            self._advice = self._evaluate(list(self._samples))
+            self._advice = self._evaluate()
 
         return self._advice
 
-    def _evaluate(self, samples: list[HeatingCurveAdviceSample]) -> HeatingCurveAdvice:
+    def _evaluate(self) -> HeatingCurveAdvice:
         estimates = {
             day: estimate
-            for day, estimate in self._daily_estimates(samples).items()
+            for day, estimate in self._days.items()
             if estimate.sample_count >= RECOMMENDATION_MINIMUM_DAILY_SAMPLES
         }
-        qualifying_sample_count = sum(estimate.sample_count for estimate in estimates.values())
-        coefficient_delta = (
-            float(median(estimate.coefficient_delta for estimate in estimates.values()))
-            if estimates
-            else None
-        )
-        estimated_coefficient = (
-            None if coefficient_delta is None else self._coefficient_for(coefficient_delta)
-        )
-
-        if (
-            coefficient_delta is None
-            or estimated_coefficient is None
-            or len(estimates) < RECOMMENDATION_MINIMUM_DAYS
-            or qualifying_sample_count < RECOMMENDATION_MINIMUM_SAMPLES
-        ):
+        if not estimates:
             return self._advice_for(
-                samples,
+                estimates, None, recommendation=HeatingCurveRecommendation.INSUFFICIENT_SAMPLES
+            )
+
+        coefficient_delta = (
+            float(median(estimate.coefficient for estimate in estimates.values()))
+            - self._coefficient
+        )
+        estimated_coefficient = self._coefficient_for(coefficient_delta)
+
+        if len(estimates) < RECOMMENDATION_MINIMUM_DAYS:
+            return self._advice_for(
                 estimates,
                 estimated_coefficient,
                 recommendation=HeatingCurveRecommendation.INSUFFICIENT_SAMPLES,
             )
 
         recommendation = self._recommendation_for(coefficient_delta)
-        agreeing_days = sum(
-            1
+        agreement = sum(
+            self._recommendation_for(estimate.coefficient - self._coefficient) is recommendation
             for estimate in estimates.values()
-            if self._recommendation_for(estimate.coefficient_delta) is recommendation
-        )
+        ) / len(estimates)
+        if agreement < RECOMMENDATION_AGREEMENT_THRESHOLD:
+            recommendation = HeatingCurveRecommendation.HOLD
+
         reliable = (
-            float(median(sample.shape for sample in samples)) >= RECOMMENDATION_RELIABLE_SHAPE
+            float(median(estimate.shape for estimate in estimates.values()))
+            >= RECOMMENDATION_RELIABLE_SHAPE
         )
 
         return self._advice_for(
-            samples,
             estimates,
             estimated_coefficient,
             recommendation=recommendation,
-            confidence=self._confidence_for(
-                len(estimates), agreeing_days / len(estimates), reliable=reliable
-            ),
+            confidence=self._confidence_for(len(estimates), agreement, reliable=reliable),
             suggested_coefficient=self._suggested_for(recommendation, estimated_coefficient),
         )
 
     def _advice_for(
         self,
-        samples: list[HeatingCurveAdviceSample],
         estimates: Mapping[str, HeatingCurveDailyEstimate],
         estimated_coefficient: float | None,
         *,
@@ -391,18 +468,17 @@ class HeatingCurveAdvisor:
         return HeatingCurveAdvice(
             recommendation=recommendation,
             confidence=confidence,
-            sample_count=len(samples),
+            sample_count=sum(estimate.sample_count for estimate in self._days.values()),
             sample_days=len(estimates),
             median_correction=(
-                round(float(median(sample.correction for sample in samples)), 1)
-                if samples
+                round(float(median(sample.correction for sample in self._samples)), 1)
+                if self._samples
                 else None
             ),
             estimated_coefficient=estimated_coefficient,
             suggested_coefficient=suggested_coefficient,
             daily_coefficients={
-                day: self._coefficient_for(estimate.coefficient_delta)
-                for day, estimate in estimates.items()
+                day: round(estimate.coefficient, 1) for day, estimate in estimates.items()
             },
             daily_wind_speeds={
                 day: estimate.wind_speed
@@ -414,46 +490,12 @@ class HeatingCurveAdvisor:
                     date=day,
                     wind_speed=estimate.wind_speed,
                     sample_count=estimate.sample_count,
-                    coefficient=round(
-                        clamp(
-                            self._coefficient + estimate.coefficient_delta,
-                            MINIMUM_COEFFICIENT,
-                            MAXIMUM_COEFFICIENT,
-                        ),
-                        3,
-                    ),
+                    coefficient=round(estimate.coefficient, 3),
                 )
                 for day, estimate in estimates.items()
                 if estimate.wind_speed is not None
             ],
         )
-
-    @staticmethod
-    def _daily_estimates(
-        samples: list[HeatingCurveAdviceSample],
-    ) -> dict[str, HeatingCurveDailyEstimate]:
-        grouped: dict[str, list[HeatingCurveAdviceSample]] = {}
-
-        for sample in samples:
-            day = dt_util.as_local(dt_util.utc_from_timestamp(sample.timestamp)).date().isoformat()
-            grouped.setdefault(day, []).append(sample)
-
-        estimates: dict[str, HeatingCurveDailyEstimate] = {}
-        for day, day_samples in sorted(grouped.items()):
-            coefficient_delta = weighted_median(
-                [sample.coefficient_delta for sample in day_samples],
-                [sample.shape for sample in day_samples],
-            )
-            speeds = [sample.wind.speed for sample in day_samples if sample.wind is not None]
-
-            if coefficient_delta is not None:
-                estimates[day] = HeatingCurveDailyEstimate(
-                    sample_count=len(day_samples),
-                    coefficient_delta=coefficient_delta,
-                    wind_speed=round(float(median(speeds)), 1) if speeds else None,
-                )
-
-        return estimates
 
     def _coefficient_for(self, coefficient_delta: float) -> float:
         return round(
@@ -477,7 +519,10 @@ class HeatingCurveAdvisor:
         if not reliable or agreement < RECOMMENDATION_AGREEMENT_THRESHOLD:
             return HeatingCurveConfidence.LOW
 
-        if days >= RECOMMENDATION_HIGH_CONFIDENCE_DAYS and agreement >= 1.0:
+        if (
+            days >= RECOMMENDATION_HIGH_CONFIDENCE_DAYS
+            and agreement >= RECOMMENDATION_HIGH_CONFIDENCE_AGREEMENT
+        ):
             return HeatingCurveConfidence.HIGH
 
         return HeatingCurveConfidence.MEDIUM

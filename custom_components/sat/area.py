@@ -171,13 +171,32 @@ class Area:
             self._demand_since is not None and now - self._demand_since >= DEMAND_DEBOUNCE_SECONDS
         )
 
+    @property
+    def valve_position(self) -> float | None:
+        """Return how far the room's valve is open, in percent, when its climate reports it."""
+        if (state := self.state) is None:
+            return None
+
+        return float_value(state.attributes.get("current_valve_position"))
+
+    @property
+    def calling(self) -> bool:
+        """Return whether the room's thermostat asks for heat."""
+        if (state := self.state) is None:
+            return False
+
+        if (action := state.attributes.get("hvac_action")) is not None:
+            return bool(action == HVACAction.HEATING)
+
+        return (raw_error := self.raw_error) is not None and raw_error.value > 0
+
     def track_demand(self, now: float, integral: float) -> None:
         """Follow the room's demand and flag it when more flow no longer warms it.
 
         The flag clears when the room reaches its band, on a target change, while the room reports
         no reading, or after a timeout.
         """
-        if (error := self.error) is None or error.current is None or (state := self.state) is None:
+        if (error := self.error) is None or error.current is None:
             self._demand_since = None
             self._overshoot_since = None
             self._response = None
@@ -185,10 +204,8 @@ class Area:
             return
 
         raw_error = self.raw_error
-        below_target = raw_error is not None and raw_error.value > 0
-        action = state.attributes.get("hvac_action")
-        heating = below_target if action is None else action == HVACAction.HEATING
-        if heating and below_target:
+        heating = self.calling
+        if heating and raw_error is not None and raw_error.value > 0:
             self._heated_at = now
 
         if error.value >= 0:

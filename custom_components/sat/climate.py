@@ -45,9 +45,11 @@ from homeassistant.core import (
     EventStateChangedData,
     HassJob,
     HomeAssistant,
+    ServiceResponse,
     callback,
 )
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import EntityPlatformState
 from homeassistant.helpers.event import (
@@ -102,6 +104,7 @@ from .const import (
     BoilerStatus,
     InsideSource,
     PWMStatus,
+    RoomBalanceStatus,
 )
 from .coordinator import DeviceState, SatDataUpdateCoordinator
 from .curve_advisor import (
@@ -117,7 +120,15 @@ from .entity import SatEntity
 from .errors import Error, Errors
 from .helpers import convert_time_str_to_seconds, float_value, is_state_stale, state_age_seconds
 from .manufacturers.geminox import Geminox
+from .preheat import PreheatMonitor
 from .relative_modulation import RelativeModulation, RelativeModulationState
+from .room_balance import (
+    MAIN_ROOM_ID,
+    BoilerObservation,
+    RoomBalanceMonitor,
+    RoomObservation,
+    read_device_alarms,
+)
 from .seasonal_curve import REFRESH_INTERVAL as SEASONAL_CURVE_REFRESH_INTERVAL
 from .seasonal_curve import SeasonalCurveMonitor
 from .summer_simmer import SummerSimmer
@@ -141,6 +152,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
     from . import SatConfigEntry
+    from .heating_curve import HeatingCurve
     from .pwm import PWMState
     from .wind import WindReading
 
@@ -160,6 +172,12 @@ TARGET_CHANGE_SATURATION_WINDOW = timedelta(
 )
 
 INSIDE_FALLBACK_DELAY = timedelta(minutes=2)
+
+ROOM_BALANCE_ISSUES = {
+    RoomBalanceStatus.ROOM_FAULT: "room_fault",
+    RoomBalanceStatus.UNDERSUPPLIED: "room_undersupplied",
+    RoomBalanceStatus.SENSOR_MISMATCH: "room_sensor_mismatch",
+}
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -300,6 +318,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self._flame_last_active: float | None = None
         self._curve_advice_sample: HeatingCurveAdviceSample | None = None
         self._unresponsive_rooms: set[str] = set()
+        self._room_balance_issues: tuple[dict[str, tuple[str, str, str]], set[str]] | None = None
 
         # System Configuration
         self._attr_name = None
@@ -363,6 +382,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             config_options.get(CONF_GAS_METER_ENTITY_ID),
             self.outside_sensor_entities,
         )
+        self.room_balance = RoomBalanceMonitor(self.areas.items())
+        self.preheat = PreheatMonitor()
         self._error_history = ErrorHistory()
         self._wind = WindMonitor(
             config_options.get(CONF_WIND_SENSOR_ENTITY_ID),
@@ -398,6 +419,10 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         if outside_temperature is not None and self.native_target_temperature is not None:
             self.areas.heating_curves.update(outside_temperature)
             self.heating_curve.update(self.native_target_temperature, outside_temperature)
+
+        # The first control loop reports on the rooms, so their history has to be there
+        await self.room_balance.async_added_to_hass(self.hass, self._config_entry.entry_id)
+        await self.preheat.async_added_to_hass(self.hass, self._config_entry.entry_id)
 
         self.async_on_remove(async_at_started(self.hass, self._async_started))
 
@@ -508,8 +533,9 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
         self._async_update_missing_input_issues(inside=False, outside=False)
         for room in self._unresponsive_rooms:
-            ir.async_delete_issue(self.hass, DOMAIN, self._unresponsive_room_issue_id(room))
+            ir.async_delete_issue(self.hass, DOMAIN, self._room_issue_id("unresponsive_room", room))
         await self.curve_advisor.async_will_remove_from_hass()
+        await self.room_balance.async_will_remove_from_hass()
 
         if self._window_sensor_handle is not None:
             self._window_sensor_handle.cancel()
@@ -701,6 +727,68 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self._update_wind_sensitivity()
         self.async_write_ha_state()
 
+    async def async_estimate_preheat(
+        self,
+        target_temperature: float | None = None,
+        ready_time: datetime | None = None,
+        room: str = "",
+        preset: str = "",
+    ) -> ServiceResponse:
+        """Estimate how long before the ready time heating has to start."""
+        area = self.areas.get(room)
+        if room and area is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="unknown_room",
+                translation_placeholders={"room": room},
+            )
+
+        if preset:
+            target_temperature = self._room_preset_temperature(room, preset)
+        elif target_temperature is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="preheat_target_missing"
+            )
+
+        outside_temperature = None
+        if ready_time is not None:
+            ready_time = dt_util.as_local(ready_time)
+            outside_temperature = await self.preheat.async_forecast_temperature(
+                self.hass, self.outside_sensor_entities, ready_time
+            )
+
+        forecast_used = outside_temperature is not None
+        if outside_temperature is None:
+            outside_temperature = self.current_outside_temperature
+
+        room_id = room or MAIN_ROOM_ID
+        current_temperature = (
+            area.current_temperature if area is not None else self.native_current_temperature
+        )
+        rate = self.preheat.rate(room_id, outside_temperature)
+        lead_minutes = (
+            rate.lead_minutes(target_temperature - current_temperature)
+            if rate is not None and current_temperature is not None
+            else None
+        )
+
+        return {
+            "target_temperature": target_temperature,
+            "outside_temperature": outside_temperature,
+            "forecast_used": forecast_used,
+            "episodes": self.preheat.learned(room_id).episodes,
+            "rate_per_hour": rate.rate_per_hour if rate is not None else None,
+            "lead_minutes": lead_minutes,
+            "start_time": (
+                dt_util.as_local(
+                    # Across a clock change, local time would be off by an hour
+                    dt_util.as_utc(ready_time) - timedelta(minutes=lead_minutes)
+                ).isoformat()
+                if ready_time is not None and lead_minutes is not None
+                else None
+            ),
+        }
+
     async def async_set_pulse_width_modulation(self, *, enabled: bool) -> None:
         """Enable or disable Pulse Width Modulation."""
         if enabled:
@@ -809,8 +897,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 translation_placeholders={"title": self._config_entry.title},
             )
 
-    def _unresponsive_room_issue_id(self, room: str) -> str:
-        return f"unresponsive_room_{self._config_entry.entry_id}_{room}"
+    def _room_issue_id(self, key: str, room: str) -> str:
+        return f"{key}_{self._config_entry.entry_id}_{room}"
 
     @callback
     def _async_update_unresponsive_rooms(self) -> None:
@@ -819,28 +907,164 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
         for room in self._unresponsive_rooms - rooms:
             _LOGGER.info("%s is no longer marked unresponsive.", room)
-            ir.async_delete_issue(self.hass, DOMAIN, self._unresponsive_room_issue_id(room))
+            ir.async_delete_issue(self.hass, DOMAIN, self._room_issue_id("unresponsive_room", room))
 
         for room in rooms - self._unresponsive_rooms:
             _LOGGER.warning(
                 "%s doesn't warm up despite a higher flow, it no longer raises the integral.", room
             )
-            state = self.hass.states.get(room)
             ir.async_create_issue(
                 self.hass,
                 DOMAIN,
-                self._unresponsive_room_issue_id(room),
+                self._room_issue_id("unresponsive_room", room),
                 config_entry_id=self._config_entry.entry_id,
                 is_fixable=False,
                 severity=ir.IssueSeverity.WARNING,
                 translation_key="unresponsive_room",
                 translation_placeholders={
                     "title": self._config_entry.title,
-                    "room": state.name if state is not None else room,
+                    "room": self.room_name(room),
                 },
             )
 
         self._unresponsive_rooms = rooms
+
+    def room_name(self, room: str) -> str:
+        """Return the name of a room, which is the entry's own for the main one."""
+        if room == MAIN_ROOM_ID:
+            return self._config_entry.title
+
+        # The sensors ask for it before this entity has been added
+        hass = self._coordinator.hass
+        if (state := hass.states.get(room)) is not None:
+            return state.name
+
+        entry = er.async_get(hass).async_get(room)
+        return (er.async_get_legacy_friendly_name(hass, entry) if entry is not None else "") or room
+
+    @callback
+    def _async_observe_rooms(self, *, controlling: bool) -> None:
+        """Feed the state of every room to the monitors, and report the rooms out of balance."""
+        now = time()
+        boiler = BoilerObservation(
+            supplying=controlling and self.valves_open and not self._coordinator.hot_water_active,
+            heating=self._coordinator.device_active,
+            flow_temperature=self._coordinator.boiler_temperature,
+            outside_temperature=self.current_outside_temperature,
+        )
+
+        def implied_coefficient(curve: HeatingCurve, kp: float, error: float) -> float | None:
+            """Return the coefficient that would supply what a room is short of.
+
+            The integral is shared by every room, so it says nothing about one of them. A room
+            above target may be warmed by the sun, so it counts as on target.
+            """
+            if curve.shape is None:
+                return None
+
+            return self.curve_advisor.implied_coefficient(
+                HeatingCurveAdviceSample(
+                    shape=curve.shape, timestamp=now, correction=kp * max(error, 0.0)
+                )
+            )
+
+        rooms = []
+        # A backup reading comes from another spot, so it says nothing about the main room
+        if (
+            self._inside_source is InsideSource.SENSOR
+            and self.native_target_temperature is not None
+        ):
+            rooms.append(
+                RoomObservation(
+                    room_id=MAIN_ROOM_ID,
+                    target=self.native_target_temperature,
+                    temperature=self.native_current_temperature,
+                    shortfall=self.error,
+                    steady=self._error_history.is_steady(),
+                    calling=self._coordinator.device_active,
+                    shape=self.heating_curve.shape,
+                    implied_coefficient=implied_coefficient(
+                        self.heating_curve, self.pid.kp, self.error
+                    ),
+                )
+            )
+        else:
+            rooms.append(RoomObservation(room_id=MAIN_ROOM_ID))
+
+        for area in self.areas.pids.areas:
+            window_open, valve_alarm = read_device_alarms(self.hass, area.id)
+            error = area.error
+            if error is None or error.current is None:
+                rooms.append(RoomObservation(room_id=area.id, valve_alarm=valve_alarm))
+                continue
+
+            rooms.append(
+                RoomObservation(
+                    room_id=area.id,
+                    target=area.target_temperature,
+                    temperature=error.current,
+                    shortfall=error.value,
+                    steady=area.error_history.is_steady(),
+                    calling=area.calling,
+                    shape=area.heating_curve.shape,
+                    valve_position=area.valve_position,
+                    implied_coefficient=implied_coefficient(
+                        area.heating_curve, area.pid.kp, error.value
+                    ),
+                    window_open=window_open,
+                    valve_alarm=valve_alarm,
+                )
+            )
+
+        self.preheat.observe(boiler, rooms, now)
+        self.room_balance.observe(boiler, rooms, now)
+
+        issues = {
+            self._room_issue_id(key, room): (
+                key,
+                self.room_name(room),
+                f"{balance.flow_premium or 0.0:.1f}",
+            )
+            for room, balance in self.room_balance.balances.items()
+            if (key := ROOM_BALANCE_ISSUES.get(balance.status)) is not None
+        }
+        # An unavailable alarm sensor doesn't mean the alarm cleared
+        undecided = {
+            self._room_issue_id("room_fault", room.room_id)
+            for room in rooms
+            if room.valve_alarm is None
+        }
+        if (issues, undecided) == self._room_balance_issues:
+            return
+
+        # The issues outlive a reload, so one the user ignored stays ignored
+        prefixes = tuple(self._room_issue_id(key, "") for key in ROOM_BALANCE_ISSUES.values())
+        for domain, issue_id in list(ir.async_get(self.hass).issues):
+            if (
+                domain == DOMAIN
+                and issue_id.startswith(prefixes)
+                and issue_id not in issues
+                and issue_id not in undecided
+            ):
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+        for issue_id, (key, room_name, flow_premium) in issues.items():
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                config_entry_id=self._config_entry.entry_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=key,
+                translation_placeholders={
+                    "title": self._config_entry.title,
+                    "room": room_name,
+                    "flow_premium": flow_premium,
+                },
+            )
+
+        self._room_balance_issues = (issues, undecided)
 
     @callback
     def _async_update_sensor_values(self) -> None:
@@ -1620,6 +1844,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 or not self._coordinator.online
             ):
                 self._async_update_missing_input_issues(inside=False, outside=False)
+                self._async_observe_rooms(controlling=False)
                 return
 
             # A sensor that stops reporting fires no state change,
@@ -1664,6 +1889,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                     and self.native_current_temperature is None,
                     outside=self._inputs_missing_released and outside_temperature is None,
                 )
+                self._async_observe_rooms(controlling=False)
 
                 return
 
@@ -1792,6 +2018,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 else DeviceState.OFF
             )
 
+            self._async_observe_rooms(controlling=True)
             self.async_write_ha_state()
 
     async def async_set_heater_state(self, state: DeviceState) -> None:
@@ -1919,15 +2146,19 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                     if state is None or state.state == HVACMode.OFF:
                         continue
 
-                    if preset_mode != PRESET_HOME or self._rooms is None:
-                        target_temperature = self._presets[preset_mode]
-                    else:
-                        target_temperature = self._rooms.get(entity_id, self._presets[preset_mode])
-
+                    target_temperature = self._room_preset_temperature(entity_id, preset_mode)
                     data = {ATTR_ENTITY_ID: entity_id, ATTR_TEMPERATURE: target_temperature}
                     await self.hass.services.async_call(
                         CLIMATE_DOMAIN, SERVICE_SET_TEMPERATURE, data, blocking=True
                     )
+
+    def _room_preset_temperature(self, room: str, preset: str) -> float:
+        """Return the target a preset gives a room, which for home is the room's own."""
+        temperature = float(self._presets[preset])
+        if preset != PRESET_HOME or not self._sync_climates_with_preset or self._rooms is None:
+            return temperature
+
+        return self._rooms.get(room, temperature)
 
     async def async_set_target_temperature(
         self, temperature: float, *, cascade: bool = True

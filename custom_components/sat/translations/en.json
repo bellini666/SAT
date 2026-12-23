@@ -305,6 +305,28 @@
           "description": "The state you want to force."
         }
       }
+    },
+    "estimate_preheat": {
+      "name": "Estimate preheat",
+      "description": "Estimates how long before a ready time heating has to start, from how fast the room recovered at similar outside temperatures.",
+      "fields": {
+        "target_temperature": {
+          "name": "Target temperature",
+          "description": "The temperature the room should reach. Required without a preset."
+        },
+        "ready_time": {
+          "name": "Ready time",
+          "description": "When the room should be at temperature. Used for the forecast and the start time."
+        },
+        "room": {
+          "name": "Room",
+          "description": "A climate entity configured as a room. Leave empty for the main thermostat."
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "Use the temperature of this preset instead of the target temperature."
+        }
+      }
     }
   },
   "entity": {
@@ -676,6 +698,20 @@
           "hold": "Hold",
           "insufficient_samples": "Insufficient samples"
         }
+      },
+      "room_balance": {
+        "name": "Room balance ({room})",
+        "state": {
+          "balanced": "Balanced",
+          "room_fault": "Device fault",
+          "oversupplied": "Oversupplied",
+          "undersupplied": "Undersupplied",
+          "sensor_mismatch": "Sensor mismatch",
+          "insufficient_data": "Insufficient data"
+        }
+      },
+      "preheat_rate": {
+        "name": "Preheat rate ({room})"
       }
     },
     "button": {
@@ -704,6 +740,12 @@
     },
     "unsupported_preset_mode": {
       "message": "Preset mode {preset_mode} is not supported. Choose one of: {preset_modes}."
+    },
+    "unknown_room": {
+      "message": "{room} is not configured as a room."
+    },
+    "preheat_target_missing": {
+      "message": "Set a target temperature or a preset."
     }
   },
   "issues": {
@@ -734,6 +776,18 @@
     "boiler_pressure_top_ups": {
       "title": "Boiler needs frequent top-ups",
       "description": "The heating system for {name} was topped up {top_ups} times in the last 90 days. This can point to a leak or a failing expansion vessel. Check the system or contact your installer."
+    },
+    "room_undersupplied": {
+      "title": "{room} receives too little heat",
+      "description": "{room} on {title} consistently needs more heat than the rest of the house: about {flow_premium} °C more flow. Check whether the radiator is large enough, whether the lockshield valves are balanced, and whether there are drafts or open doors."
+    },
+    "room_sensor_mismatch": {
+      "title": "{room} stays cold while its thermostat is satisfied",
+      "description": "{room} on {title} stays below its target, but its thermostat rarely asks for heat. The thermostat probably reads warmer than the room. Check its placement or temperature offset."
+    },
+    "room_fault": {
+      "title": "{room} reports a valve problem",
+      "description": "The device in {room} on {title} reports a valve alarm. Check its installation, its calibration and its link to an external temperature sensor, if it has one."
     }
   }
 }

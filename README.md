@@ -19,6 +19,8 @@ SAT tunes itself: you pick your sensors and heating system, and it does the rest
 - 🏠 Presets: Home, Comfort, Sleep, Away and Activity
 - 🪟 Turns the heating down while a window or door is open
 - 🚿 Hot water temperature control (OpenTherm and EMS-ESP)
+- ⏰ Learns how fast each room warms up, so a blueprint can [start heating in time][preheat]
+- ⚖️ Shows which rooms get [too little or too much heat][room-balance]
 - 🚨 Boiler fault sensors and an alert when heating doesn't behave (OpenTherm and EMS-ESP)
 - 🩺 Diagnostics download from the integration page
 
@@ -71,4 +73,6 @@ Restart Home Assistant, then add "Smart Autotune Thermostat" under **Settings �
 [setup]: https://github.com/bellini666/SAT/blob/main/docs/setup.md
 [options]: https://github.com/bellini666/SAT/blob/main/docs/options.md
 [how-it-works]: https://github.com/bellini666/SAT/blob/main/docs/how-it-works.md
+[preheat]: https://github.com/bellini666/SAT/blob/main/docs/how-it-works.md#preheating
+[room-balance]: https://github.com/bellini666/SAT/blob/main/docs/how-it-works.md#room-balance
 [differences]: https://github.com/bellini666/SAT/blob/main/docs/differences.md

@@ -180,6 +180,7 @@ OVERSHOOT_PROTECTION_SETPOINT = {
 SERVICE_RESET_INTEGRAL = "reset_integral"
 SERVICE_CLEAR_CURVE_ADVISOR = "clear_curve_advisor"
 SERVICE_PULSE_WIDTH_MODULATION = "pulse_width_modulation"
+SERVICE_ESTIMATE_PREHEAT = "estimate_preheat"
 
 
 # Enumerations
@@ -250,3 +251,14 @@ class HeatingCurveConfidence(StrEnum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
+
+
+class RoomBalanceStatus(StrEnum):
+    """How well a room is supplied with heat compared to the rest of the house."""
+
+    BALANCED = "balanced"
+    ROOM_FAULT = "room_fault"
+    OVERSUPPLIED = "oversupplied"
+    UNDERSUPPLIED = "undersupplied"
+    SENSOR_MISMATCH = "sensor_mismatch"
+    INSUFFICIENT_DATA = "insufficient_data"
