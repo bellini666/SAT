@@ -215,7 +215,12 @@ async def test_scenario_3(
     assert climate.pwm.duty_cycle == (643, 556)
 
 
-async def test_pid_uses_the_configured_heating_system(hass: HomeAssistant) -> None:
+@pytest.mark.parametrize(
+    ("heating_system", "kp"), [(HEATING_SYSTEM_UNDERFLOOR, 15.0), (HEATING_SYSTEM_RADIATORS, 20.0)]
+)
+async def test_automatic_gains_follow_the_curve_and_not_its_coefficient(
+    hass: HomeAssistant, heating_system: str, kp: float
+) -> None:
     hass.states.async_set("sensor.test_inside_sensor", "20.9")
     hass.states.async_set("sensor.test_outside_sensor", "9.9")
 
@@ -224,7 +229,7 @@ async def test_pid_uses_the_configured_heating_system(hass: HomeAssistant) -> No
         version=SatFlowHandler.VERSION,
         data={
             **DEFAULT_USER_DATA,
-            CONF_HEATING_SYSTEM: HEATING_SYSTEM_UNDERFLOOR,
+            CONF_HEATING_SYSTEM: heating_system,
             CONF_MINIMUM_SETPOINT: 10,
             CONF_MAXIMUM_SETPOINT: 55,
         },
@@ -239,7 +244,7 @@ async def test_pid_uses_the_configured_heating_system(hass: HomeAssistant) -> No
         error=Error("sensor.test_inside_sensor", 0.0), heating_curve_value=30.0
     )
 
-    assert climate.pid.kp == 13.5
+    assert climate.pid.kp == kp
 
 
 ROOM = "climate.room"

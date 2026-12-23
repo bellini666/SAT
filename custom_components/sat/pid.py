@@ -42,7 +42,6 @@ class PID:
         self,
         heating_system: str,
         automatic_gain_value: float,
-        heating_curve_coefficient: float,
         derivative_time_weight: float,
         kp: float,
         ki: float,
@@ -58,7 +57,6 @@ class PID:
 
         :param heating_system: The type of heating system, either "underfloor" or "radiator"
         :param automatic_gain_value: The value to fine-tune the aggression value.
-        :param heating_curve_coefficient: The heating curve coefficient.
         :param derivative_time_weight: The weight to fine-tune the derivative.
         :param kp: The proportional gain of the PID controller.
         :param ki: The integral gain of the PID controller.
@@ -77,7 +75,6 @@ class PID:
         self._automatic_gains: bool = automatic_gains
         self._automatic_gains_value: float = automatic_gain_value
         self._derivative_time_weight: float = derivative_time_weight
-        self._heating_curve_coefficient: float = heating_curve_coefficient
 
         self._last_interval_updated: float = monotonic()
         self._integral_time_limit: float = max(integral_time_limit, 1)
@@ -396,11 +393,8 @@ class PID:
         if self._automatic_gains:
             if self._version == AUTOMATIC_GAINS_VERSION_3:
                 automatic_gain_value = 4 if self._heating_system == HEATING_SYSTEM_UNDERFLOOR else 3
-                return round(
-                    (self._heating_curve_coefficient * self._last_heating_curve_value)
-                    / automatic_gain_value,
-                    6,
-                )
+                # The curve value already scales with the coefficient, so the factor is fixed
+                return round(2 * self._last_heating_curve_value / automatic_gain_value, 6)
 
             automatic_gain_value = (
                 0.243 if self._heating_system == HEATING_SYSTEM_UNDERFLOOR else 0.33

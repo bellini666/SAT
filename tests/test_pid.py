@@ -22,7 +22,6 @@ def create_pid(kp: float = 0.0, ki: float = 0.0, kd: float = 0.0) -> PID:
     return PID(
         heating_system=HEATING_SYSTEM_RADIATORS,
         automatic_gain_value=1.0,
-        heating_curve_coefficient=1.0,
         derivative_time_weight=1.0,
         kp=kp,
         ki=ki,

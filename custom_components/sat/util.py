@@ -44,7 +44,6 @@ def create_pid_controller(config_data: Mapping[str, Any], config_options: Mappin
     automatic_gains = bool(config_options[CONF_AUTOMATIC_GAINS])
     automatic_gains_value = float(config_options[CONF_AUTOMATIC_GAINS_VALUE])
     derivative_time_weight = float(config_options[CONF_DERIVATIVE_TIME_WEIGHT])
-    heating_curve_coefficient = float(config_options[CONF_HEATING_CURVE_COEFFICIENT])
     sample_time_limit = convert_time_str_to_seconds(config_options[CONF_SAMPLE_TIME])
 
     # Return a new PID controller instance with the given configuration options
@@ -53,7 +52,6 @@ def create_pid_controller(config_data: Mapping[str, Any], config_options: Mappin
         heating_system=heating_system,
         automatic_gain_value=automatic_gains_value,
         derivative_time_weight=derivative_time_weight,
-        heating_curve_coefficient=heating_curve_coefficient,
         kp=kp,
         ki=ki,
         kd=kd,
