@@ -21,14 +21,17 @@ from .const import (
     CONF_MODE,
     MODE_MQTT_OPENTHERM,
     HeatingCurveRecommendation,
+    RoomBalanceStatus,
 )
 from .curve_advisor import (
     RECOMMENDATION_MINIMUM_DAYS,
     RECOMMENDATION_MINIMUM_SAMPLES,
-    RECOMMENDATION_WINDOW_SECONDS,
+    RECOMMENDATION_WINDOW_DAYS,
 )
 from .entity import SatClimateEntity, SatEntity
 from .helpers import float_value
+from .preheat import BAND_WIDTH_CELSIUS
+from .room_balance import MAIN_ROOM_ID
 from .seasonal_curve import MINIMUM_DAYS as SEASONAL_MINIMUM_DAYS
 from .seasonal_curve import MINIMUM_HOURS as SEASONAL_MINIMUM_HOURS
 from .serial import SatSerialCoordinator
@@ -83,6 +86,17 @@ async def async_setup_entry(
             SatHeatingCurveRecommendationSensor(coordinator, _config_entry, climate),
         ]
     )
+
+    _async_add_entities(
+        SatPreheatRateSensor(coordinator, _config_entry, climate, room)
+        for room in (MAIN_ROOM_ID, *climate.areas.items())
+    )
+
+    if climate.areas.items():
+        _async_add_entities(
+            SatRoomBalanceSensor(coordinator, _config_entry, climate, room)
+            for room in (MAIN_ROOM_ID, *climate.areas.items())
+        )
 
     if coordinator.supports_relative_modulation_management:
         _async_add_entities([SatCurrentPowerSensor(coordinator, _config_entry)])
@@ -514,7 +528,7 @@ class SatHeatingCurveRecommendationSensor(SatClimateEntity, SensorEntity):
         self._attr_native_value = advice.recommendation.value
         self._attr_extra_state_attributes = {
             "confidence": advice.confidence.value if advice.confidence is not None else None,
-            "window_days": RECOMMENDATION_WINDOW_SECONDS // (24 * 60 * 60),
+            "window_days": RECOMMENDATION_WINDOW_DAYS,
             "minimum_days": RECOMMENDATION_MINIMUM_DAYS,
             "minimum_samples": RECOMMENDATION_MINIMUM_SAMPLES,
             "sample_days": advice.sample_days,
@@ -529,4 +543,98 @@ class SatHeatingCurveRecommendationSensor(SatClimateEntity, SensorEntity):
             "wind_spread": wind_sensitivity.wind_spread,
             "calm_coefficient": wind_sensitivity.calm_coefficient,
             "wind_sensitivity_percent_per_10_kmh": wind_sensitivity.percent_per_10_kmh,
+        }
+
+
+class SatRoomBalanceSensor(SatClimateEntity, SensorEntity):
+    _attr_translation_key = "room_balance"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.ENUM
+
+    def __init__(
+        self,
+        coordinator: SatDataUpdateCoordinator,
+        config_entry: ConfigEntry,
+        climate: SatClimate,
+        room: str,
+    ) -> None:
+        super().__init__(coordinator, config_entry, climate)
+
+        self._room = room
+        self._attr_unique_id = f"{config_entry.entry_id}-{room}-room-balance"
+        self._attr_translation_placeholders = {"room": climate.room_name(room)}
+        self._attr_options = [status.value for status in RoomBalanceStatus]
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self.climate_added
+
+    @override
+    def _update_attrs(self) -> None:
+        balance = self._climate.room_balance.balances[self._room]
+
+        self._attr_native_value = balance.status.value
+        self._attr_extra_state_attributes = {
+            "days": balance.days,
+            "shortfall": _rounded(balance.shortfall, 2),
+            "flow_premium": balance.flow_premium,
+            "calling_fraction": _rounded(balance.calling_fraction, 2),
+            "valve_position": _rounded(balance.valve_position, 0),
+            "implied_coefficient": _rounded(balance.implied_coefficient, 1),
+            "reference_coefficient": _rounded(balance.reference_coefficient, 1),
+            "warm_up_episodes": balance.warm_up_episodes,
+            "warm_up_response": _rounded(balance.warm_up_response, 4),
+            "reference_warm_up_response": _rounded(balance.reference_warm_up_response, 4),
+        }
+
+
+def _rounded(value: float | None, digits: int) -> float | None:
+    return round(value, digits) if value is not None else None
+
+
+class SatPreheatRateSensor(SatClimateEntity, SensorEntity):
+    _attr_translation_key = "preheat_rate"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self,
+        coordinator: SatDataUpdateCoordinator,
+        config_entry: ConfigEntry,
+        climate: SatClimate,
+        room: str,
+    ) -> None:
+        super().__init__(coordinator, config_entry, climate)
+
+        self._room = room
+        self._attr_unique_id = f"{config_entry.entry_id}-{room}-preheat-rate"
+        self._attr_translation_placeholders = {"room": climate.room_name(room)}
+        self._attr_native_unit_of_measurement = f"{climate.native_temperature_unit}/h"
+
+    @override
+    @property
+    def available(self) -> bool:
+        return self.climate_added
+
+    @override
+    def _update_attrs(self) -> None:
+        if not self.available:
+            return
+
+        rate = self._climate.preheat.rate(self._room, self._climate.current_outside_temperature)
+
+        self._attr_native_value = round(rate.rate_per_hour, 2) if rate is not None else None
+        learned = self._climate.preheat.learned(self._room)
+        self._attr_extra_state_attributes = {
+            "episodes": learned.episodes,
+            "bands": [
+                {
+                    "minimum_temperature": band,
+                    "maximum_temperature": band + BAND_WIDTH_CELSIUS,
+                    "episodes": item.episodes,
+                    "rate_per_hour": item.rate_per_hour,
+                }
+                for band, item in learned.bands.items()
+            ],
         }

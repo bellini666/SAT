@@ -546,10 +546,11 @@ async def test_the_implied_coefficient_sensor_keeps_the_last_measurement(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_removing_the_entry_deletes_the_advisor_storage(
+async def test_removing_the_entry_deletes_what_the_insights_stored(
     hass: HomeAssistant, hass_storage: dict[str, Any]
 ) -> None:
-    for name in ("curve_advisor", "wind_sensitivity"):
+    names = ("curve_advisor", "wind_sensitivity", "room_balance", "preheat")
+    for name in names:
         hass_storage[f"{DOMAIN}.sat.{name}"] = {
             "version": 1,
             "key": f"{DOMAIN}.sat.{name}",
@@ -565,8 +566,7 @@ async def test_removing_the_entry_deletes_the_advisor_storage(
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert f"{DOMAIN}.sat.curve_advisor" not in hass_storage
-    assert f"{DOMAIN}.sat.wind_sensitivity" not in hass_storage
+    assert [name for name in names if f"{DOMAIN}.sat.{name}" in hass_storage] == []
 
 
 async def test_the_wind_of_samples_recorded_without_it_is_filled_in_from_statistics(

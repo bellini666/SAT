@@ -89,7 +89,7 @@ def test_samples_in_mild_weather_are_ignored() -> None:
 
 def test_days_that_agree_recommend_an_increase_with_high_confidence() -> None:
     advisor = HeatingCurveAdvisor(2.0)
-    record_days(advisor, [3.0, 3.0, 3.0])
+    record_days(advisor, [3.0] * 8 + [0.0] * 2)
 
     advice = advisor.advice
 
@@ -97,22 +97,48 @@ def test_days_that_agree_recommend_an_increase_with_high_confidence() -> None:
     assert advice.confidence is HeatingCurveConfidence.HIGH
     assert advice.estimated_coefficient == 3.0
     assert advice.suggested_coefficient == 3.0
-    assert advice.sample_days == 3
+    assert advice.sample_days == 10
     assert advice.median_correction == 3.0
-    assert len(advice.daily_coefficients) == 3
+    assert len(advice.daily_coefficients) == 10
 
 
 def test_a_single_unusual_day_does_not_decide_the_recommendation() -> None:
     advisor = HeatingCurveAdvisor(2.0)
-    record_days(advisor, [0.0, 0.0, 9.0])
+    record_days(advisor, [0.0, 0.0, 9.0, 0.0, 0.0])
 
     assert advisor.advice.recommendation is HeatingCurveRecommendation.HOLD
     assert advisor.advice.confidence is HeatingCurveConfidence.MEDIUM
 
 
+def test_four_days_are_not_enough_for_a_recommendation() -> None:
+    advisor = HeatingCurveAdvisor(2.0)
+    record_days(advisor, [3.0] * 4)
+
+    assert advisor.advice.recommendation is HeatingCurveRecommendation.INSUFFICIENT_SAMPLES
+    assert advisor.advice.estimated_coefficient == 3.0
+
+
+def test_days_that_disagree_hold_the_coefficient() -> None:
+    advisor = HeatingCurveAdvisor(2.0)
+    record_days(advisor, [3.0, 3.0, 3.0, 0.0, 0.0])
+
+    assert advisor.advice.estimated_coefficient == 3.0
+    assert advisor.advice.recommendation is HeatingCurveRecommendation.HOLD
+    assert advisor.advice.confidence is HeatingCurveConfidence.LOW
+    assert advisor.advice.suggested_coefficient == 2.0
+
+
+def test_a_day_counts_for_four_weeks() -> None:
+    advisor = HeatingCurveAdvisor(2.0)
+    record_days(advisor, [3.0] * 30)
+
+    assert advisor.advice.sample_days == 28
+    assert set(advisor.advice.daily_coefficients.values()) == {3.0}
+
+
 def test_decrease_is_limited_to_a_step() -> None:
     advisor = HeatingCurveAdvisor(2.0)
-    record_days(advisor, [-9.0, -9.0, -9.0])
+    record_days(advisor, [-9.0] * 5)
 
     assert advisor.advice.recommendation is HeatingCurveRecommendation.DECREASE
     assert advisor.advice.estimated_coefficient == 0.1
@@ -122,7 +148,7 @@ def test_decrease_is_limited_to_a_step() -> None:
 def test_mild_weather_never_earns_more_than_low_confidence() -> None:
     advisor = HeatingCurveAdvisor(2.0)
 
-    for day in range(3):
+    for day in range(5):
         for index in range(RECOMMENDATION_MINIMUM_DAILY_SAMPLES):
             advisor.record(
                 HeatingCurveAdviceSample(
@@ -202,37 +228,54 @@ async def test_samples_holding_the_whole_pid_output_are_dropped(
     assert advisor.advice.sample_count == 0
 
 
-async def test_a_coefficient_change_drops_the_samples_and_lets_the_house_settle(
+async def test_a_coefficient_change_keeps_the_advice_and_lets_the_house_settle(
     hass: HomeAssistant,
 ) -> None:
-    await curve_advisor_store(hass, "entry").async_save(
-        {
-            "coefficient": 2.0,
-            "coefficient_changed_at": None,
-            "samples": [{"shape": SHAPE, "timestamp": START, "correction": 3.0}],
-        }
-    )
+    before = HeatingCurveAdvisor(2.0)
+    await before.async_added_to_hass(hass, "entry", START)
+    record_days(before, [3.0] * 9)
+    await before.async_will_remove_from_hass()
+    now = START + 9 * DAY
 
     advisor = HeatingCurveAdvisor(2.5)
-    await advisor.async_added_to_hass(hass, "entry", START)
+    await advisor.async_added_to_hass(hass, "entry", now)
 
-    assert advisor.advice.sample_count == 0
+    assert advisor.advice.sample_days == 9
+    assert advisor.advice.estimated_coefficient == 3.0
+    assert advisor.advice.suggested_coefficient == 3.0
+    assert advisor.advice.median_correction == 1.5
 
-    sample = HeatingCurveAdviceSample(shape=SHAPE, timestamp=START + 60, correction=3.0)
+    sample = HeatingCurveAdviceSample(shape=SHAPE, timestamp=now + 60, correction=1.5)
     assert advisor.implied_coefficient(sample) is None
 
+    sample_count = advisor.advice.sample_count
     advisor.record(sample)
-    assert advisor.advice.sample_count == 0
+    assert advisor.advice.sample_count == sample_count
 
     settled = HeatingCurveAdviceSample(
         shape=SHAPE,
-        timestamp=START + RECOMMENDATION_COEFFICIENT_SETTLE_SECONDS,
-        correction=3.0,
+        timestamp=now + RECOMMENDATION_COEFFICIENT_SETTLE_SECONDS,
+        correction=1.5,
     )
-    assert advisor.implied_coefficient(settled) == 3.5
+    assert advisor.implied_coefficient(settled) == 3.0
 
     advisor.record(settled)
-    assert advisor.advice.sample_count == 1
+    assert advisor.advice.sample_count == sample_count + 1
+
+
+async def test_clearing_also_drops_the_days_that_outlived_their_samples(
+    hass: HomeAssistant,
+) -> None:
+    advisor = HeatingCurveAdvisor(2.0)
+    await advisor.async_added_to_hass(hass, "entry", START)
+    record_days(advisor, [3.0] * 10)
+
+    advisor.clear()
+    await advisor.async_will_remove_from_hass()
+
+    restored = HeatingCurveAdvisor(2.0)
+    await restored.async_added_to_hass(hass, "entry", START + 10 * DAY)
+    assert restored.advice.daily_coefficients == {}
 
 
 def test_error_history_needs_the_whole_window() -> None:

@@ -16,6 +16,7 @@ from custom_components.sat.const import (
     CONF_MINIMUM_SETPOINT,
     CONF_MODE,
     CONF_MQTT_TOPIC,
+    CONF_ROOMS,
     DOMAIN,
     MODE_MQTT_OPENTHERM,
 )
@@ -100,15 +101,16 @@ async def test_diagnostics_report_live_climate_attributes(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.parametrize("rooms", [[], ["climate.bedroom"]])
 @pytest.mark.usefixtures("mqtt_mock")
-async def test_diagnostics_report_the_heating_curve_insights(
-    hass: HomeAssistant, hass_client: ClientSessionGenerator
+async def test_diagnostics_report_the_insights(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, rooms: list[str]
 ) -> None:
     assert await async_setup_component(hass, "diagnostics", {})
     hass.states.async_set("sensor.test_inside_sensor", "19.5")
     hass.states.async_set("sensor.test_outside_sensor", "5.0")
 
-    entry = MockConfigEntry(domain=DOMAIN, data=DEFAULT_USER_DATA)
+    entry = MockConfigEntry(domain=DOMAIN, data={**DEFAULT_USER_DATA, CONF_ROOMS: rooms})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -121,4 +123,12 @@ async def test_diagnostics_report_the_heating_curve_insights(
     assert diagnostics["seasonal_curve"]["curve_mismatch"] is False
     assert diagnostics["efficiency"]["change_percentage"] is None
     assert diagnostics["climate"]["wind"] is None
+    # Without rooms there is nothing to compare the main one with
+    assert set(diagnostics["room_balance"]) == ({"main", *rooms} if rooms else set())
+    assert set(diagnostics["preheat"]) == {"main", *rooms}
+    assert diagnostics["preheat"]["main"] == {"episodes": 0, "bands": {}}
+    balance_sensors = [
+        entity_id for entity_id in hass.states.async_entity_ids("sensor") if "balance" in entity_id
+    ]
+    assert len(balance_sensors) == (2 if rooms else 0)
     assert await hass.config_entries.async_unload(entry.entry_id)

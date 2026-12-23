@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.diagnostics import REDACTED, async_redact_data
 
 from .const import CONF_DEVICE
+from .room_balance import MAIN_ROOM_ID
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -53,6 +54,19 @@ async def async_get_config_entry_diagnostics(
         "efficiency": {
             **asdict(climate.efficiency.report),
             "change_percentage": climate.efficiency.report.change_percentage,
+        },
+        "room_balance": {
+            room: asdict(balance) for room, balance in climate.room_balance.balances.items()
+        },
+        "preheat": {
+            room: {
+                "episodes": climate.preheat.learned(room).episodes,
+                "bands": {
+                    str(band): asdict(rate)
+                    for band, rate in climate.preheat.learned(room).bands.items()
+                },
+            }
+            for room in (MAIN_ROOM_ID, *climate.areas.items())
         },
         "coordinator": {
             "device_type": coordinator.device_type,

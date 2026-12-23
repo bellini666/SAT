@@ -52,6 +52,48 @@ If the integral rose by 5 °C while a heating room stayed below target for 3 hou
 
 With several rooms, the [Heating Mode](options.md#general) decides which rooms SAT listens to.
 
+## Heating curve advice
+
+The **Heating curve recommendation** sensor suggests a coefficient. In the evening and at night, while the boiler heats and the room holds its target, SAT records how much the integral adds to the curve.
+
+- A recommendation needs 5 days with at least an hour of samples, out of the last 28.
+- When fewer than two in three days agree, it says to hold.
+- High confidence needs 10 days, with 8 in 10 agreeing. Mild weather never gets more than low confidence.
+- The days still count after you change the coefficient. SAT waits 3 hours before it records again.
+
+The `sat.clear_curve_advisor` action starts over.
+
+## Room balance
+
+With rooms added, every room and the main thermostat get a **Room balance** sensor. It compares the rooms over the last 14 days and needs 5 days with about an hour of heating each, for at least two rooms.
+
+| State | Meaning |
+|---|---|
+| Balanced | The room keeps up with the others |
+| Undersupplied | At least two of these: it stays 0.5 °C or more short, it needs clearly more flow than the others, or it warms up much more slowly. One is enough when its valve is at least 90% open |
+| Oversupplied | Another room is undersupplied, while this one warms up much faster or keeps its valve at most 30% open |
+| Sensor mismatch | It stays 0.5 °C or more short, but its thermostat rarely asks for heat |
+| Device fault | Its valve reports an alarm |
+| Insufficient data | Not enough days yet |
+
+A room inside its thermostat's tolerance isn't short. Undersupplied, sensor mismatch and device fault also raise a repair. Valve positions only count when the room's climate reports `current_valve_position`.
+
+The sensors only report. They don't change how SAT heats.
+
+## Preheating
+
+SAT times every recovery of 1 °C or more, from the moment a room falls behind until it's back at its target. After 3 recoveries at similar outside temperatures, the **Preheat rate** sensor shows how many degrees per hour the room gains.
+
+The **SAT Adaptive Preheat** blueprint uses that to have a room warm at a set time or at the start of a calendar event:
+
+[![Import the blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbellini666%2FSAT%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsat%2Fadaptive_preheat.yaml)
+
+It uses the fallback rate you set until SAT has learned one. With a weather entity among the outside sensors, it uses the temperature forecast for that time. It never lowers the target of the thermostat it preheats, but a preset that is synchronized with the rooms sets their targets too. If you lower the target between the start and the ready time, it raises it again within 5 minutes.
+
+The lead time is that of the thermostat it preheats. A room that takes longer than the main thermostat needs its own automation, with the room selected.
+
+For your own automations, the `sat.estimate_preheat` action returns the lead time and the start time.
+
 ## Low-load control
 
 Every boiler has a lowest power. On mild days the house needs less heat than that, so the boiler overheats the water, shuts off, and starts again a few minutes later. This short-cycling wastes gas and wears out the boiler.
