@@ -302,6 +302,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self._control_heating_loop_unsub: Callable[[], None] | None = None
         self._sensor_stale_unsub: Callable[[], None] | None = None
         self._last_control_at = dt_util.utcnow()
+        self._recovered_failed_commands: int = 0
         self._inputs_missing_since: datetime | None = None
         self._inputs_missing_released = False
         self._inside_missing_since: datetime | None = None
@@ -1664,7 +1665,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         await self._coordinator.async_set_control_setpoint(self._setpoint)
         _LOGGER.debug("Control setpoint has been updated to: %.1f°C", self._setpoint)
 
-    async def _async_control_relative_modulation(self) -> None:
+    async def _async_control_relative_modulation(self, *, resend: bool) -> None:
         """Control the relative modulation value based on the conditions."""
         if not self._coordinator.supports_relative_modulation_management:
             _LOGGER.debug("Relative modulation management is not supported. Skipping control.")
@@ -1684,7 +1685,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
         # Determine if the value needs to be updated
         if (
-            self._coordinator.control_max_relative_modulation
+            not resend
+            and self._coordinator.control_max_relative_modulation
             == relative_modulation_value
             == self._coordinator.maximum_relative_modulation_value
         ):
@@ -1909,6 +1911,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             self.heating_curve.update(self.native_target_temperature, outside_temperature)
 
             failed_commands = self._coordinator.failed_commands
+            resend = failed_commands != self._recovered_failed_commands
 
             # Control the heating through the coordinator
             await self._coordinator.async_control_heating_loop(pwm_state=self.pwm.state)
@@ -1976,11 +1979,11 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             await self._async_control_setpoint(self.pwm.state, self._calculated_setpoint)
 
             # Set the relative modulation value, if supported
-            await self._async_control_relative_modulation()
+            await self._async_control_relative_modulation(resend=resend)
 
-            if (
-                self._push_setpoint_to_thermostat
-                and self._coordinator.control_thermostat_setpoint != self.native_target_temperature
+            if self._push_setpoint_to_thermostat and (
+                resend
+                or self._coordinator.control_thermostat_setpoint != self.native_target_temperature
             ):
                 await self._coordinator.async_set_control_thermostat_setpoint(
                     self.native_target_temperature
@@ -2012,19 +2015,16 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 # Calculate the dynamic minimum setpoint
                 self.minimum_setpoint.calculate(self._coordinator.boiler, self.pwm.status)
 
-            # The PWM setpoint follows the flow temperature, so with cold water it can be a real
-            # demand below the cold setpoint
-            lowest_setpoint = MINIMUM_SETPOINT if self.pwm.status == PWMStatus.ON else COLD_SETPOINT
-
             # If the setpoint is high, turn on the heater
             await self.async_set_heater_state(
                 DeviceState.ON
-                if self._setpoint is not None and self._setpoint > lowest_setpoint
+                if self._setpoint is not None and self._setpoint > MINIMUM_SETPOINT
                 else DeviceState.OFF
             )
 
             if self._coordinator.failed_commands == failed_commands:
                 self._last_control_at = dt_util.utcnow()
+                self._recovered_failed_commands = failed_commands
 
             self._async_observe_rooms(controlling=True)
             self.async_write_ha_state()

@@ -76,7 +76,7 @@ async def test_serial_entities_are_named_after_the_device(hass: HomeAssistant) -
 
 
 @pytest.mark.parametrize(("reported", "expected"), [(0.0, None), (35.5, 35.5)])
-async def test_a_return_temperature_of_zero_is_missing(
+async def test_only_a_positive_return_temperature_is_reported(
     hass: HomeAssistant, reported: float, expected: float | None
 ) -> None:
     status = {BOILER: {DATA_RETURN_WATER_TEMP: reported}, OTGW: {}, THERMOSTAT: {}}

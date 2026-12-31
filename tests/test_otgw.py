@@ -797,20 +797,49 @@ async def test_boiler_pressure_and_hot_water_follow_the_gateway(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_a_thermostat_setpoint_that_could_not_be_sent_is_retried(
+async def test_commands_that_could_not_be_sent_are_retried_once(
     hass: HomeAssistant, mqtt_mock: MqttMockHAClient
 ) -> None:
     entry = await setup_heating(hass, mqtt_mock, {CONF_PUSH_SETPOINT_TO_THERMOSTAT: True})
     climate = entry.runtime_data.climate
+    modulation = climate.relative_modulation_value
+    async_fire_mqtt_message(hass, "OTGW/value/otgw/MaxRelModLevelSetting", f"{modulation}.00")
+    await climate.async_set_hvac_mode(HVACMode.OFF)
 
     mqtt_mock.async_publish.side_effect = HomeAssistantError
     await climate.async_set_target_temperature(20.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
     await climate.async_control_heating_loop()
     mqtt_mock.async_publish.side_effect = None
     mqtt_mock.async_publish.reset_mock()
     await climate.async_control_heating_loop()
+    await climate.async_control_heating_loop()
 
-    assert "TC=20.0" in commands(mqtt_mock)
+    sent = commands(mqtt_mock)
+    assert sent.count("TC=20.0") == 1
+    assert sent.count(f"MM={modulation}") == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_reconnect_after_failed_commands_sends_the_latest_values(
+    hass: HomeAssistant, mqtt_mock: MqttMockHAClient
+) -> None:
+    entry = await setup_heating(hass, mqtt_mock, {CONF_PUSH_SETPOINT_TO_THERMOSTAT: True})
+    climate = entry.runtime_data.climate
+    await climate.async_set_hvac_mode(HVACMode.OFF)
+
+    mqtt_mock.async_publish.side_effect = HomeAssistantError
+    await climate.async_set_target_temperature(20.0)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await climate.async_control_heating_loop()
+    mqtt_mock.async_publish.side_effect = None
+    mqtt_mock.async_publish.reset_mock()
+    async_fire_mqtt_message(hass, AVAILABILITY_TOPIC, "online")
+    await hass.async_block_till_done()
+
+    sent = commands(mqtt_mock)
+    assert {"TC=20.0", f"MM={climate.relative_modulation_value}"} <= set(sent)
+    assert "CS=0" not in sent
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
