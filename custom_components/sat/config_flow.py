@@ -1173,6 +1173,7 @@ class SatOptionsFlowHandler(OptionsFlowWithReload):
         }
 
         if self.config_entry.data.get(CONF_MODE) in [
+            MODE_ESPHOME,
             MODE_MQTT_OPENTHERM,
             MODE_SERIAL,
             MODE_SIMULATOR,

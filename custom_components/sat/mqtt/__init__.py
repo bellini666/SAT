@@ -195,6 +195,7 @@ class SatMqttCoordinator(SatDataUpdateCoordinator):
             # Add a small delay to allow processing of the message
             await asyncio.sleep(wait_time)
         except Exception:
+            self.failed_commands += 1
             _LOGGER.exception("Failed to publish MQTT command")
             return False
 

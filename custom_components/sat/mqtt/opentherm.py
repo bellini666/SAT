@@ -351,9 +351,8 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
 
     @override
     async def async_set_control_thermostat_setpoint(self, value: float) -> None:
-        await self._publish_command(f"TC={value:.1f}")
-
-        await super().async_set_control_thermostat_setpoint(value)
+        if await self._publish_command(f"TC={value:.1f}"):
+            await super().async_set_control_thermostat_setpoint(value)
 
     @override
     async def async_set_heater_state(self, state: DeviceState) -> None:
@@ -366,9 +365,8 @@ class SatOpenThermMqttCoordinator(SatMqttCoordinator):
         if isinstance(self.manufacturer, Immergas):
             await self._publish_command(f"TP=11:12={min(value, 80)}")
 
-        await self._publish_command(f"MM={value}")
-
-        await super().async_set_control_max_relative_modulation(value)
+        if await self._publish_command(f"MM={value}"):
+            await super().async_set_control_max_relative_modulation(value)
 
     @override
     async def async_release_control(self) -> None:

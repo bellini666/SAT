@@ -163,9 +163,8 @@ class SatEmsMqttCoordinator(SatMqttCoordinator):
 
     @override
     async def async_set_control_max_relative_modulation(self, value: int) -> None:
-        await self._publish_command(f'{{"cmd": "burnmaxpower", "value": {max(value, 20)}}}')
-
-        await super().async_set_control_max_relative_modulation(value)
+        if await self._publish_command(f'{{"cmd": "burnmaxpower", "value": {max(value, 20)}}}'):
+            await super().async_set_control_max_relative_modulation(value)
 
     @override
     async def async_set_control_max_setpoint(self, value: float) -> None:

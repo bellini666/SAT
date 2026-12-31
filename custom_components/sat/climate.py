@@ -1908,6 +1908,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             self.areas.heating_curves.update(outside_temperature)
             self.heating_curve.update(self.native_target_temperature, outside_temperature)
 
+            failed_commands = self._coordinator.failed_commands
+
             # Control the heating through the coordinator
             await self._coordinator.async_control_heating_loop(pwm_state=self.pwm.state)
 
@@ -1972,7 +1974,6 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
 
             # Set the control setpoint to make sure we always stay in control
             await self._async_control_setpoint(self.pwm.state, self._calculated_setpoint)
-            self._last_control_at = dt_util.utcnow()
 
             # Set the relative modulation value, if supported
             await self._async_control_relative_modulation()
@@ -2011,12 +2012,19 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 # Calculate the dynamic minimum setpoint
                 self.minimum_setpoint.calculate(self._coordinator.boiler, self.pwm.status)
 
+            # The PWM setpoint follows the flow temperature, so with cold water it can be a real
+            # demand below the cold setpoint
+            lowest_setpoint = MINIMUM_SETPOINT if self.pwm.status == PWMStatus.ON else COLD_SETPOINT
+
             # If the setpoint is high, turn on the heater
             await self.async_set_heater_state(
                 DeviceState.ON
-                if self._setpoint is not None and self._setpoint > COLD_SETPOINT
+                if self._setpoint is not None and self._setpoint > lowest_setpoint
                 else DeviceState.OFF
             )
+
+            if self._coordinator.failed_commands == failed_commands:
+                self._last_control_at = dt_util.utcnow()
 
             self._async_observe_rooms(controlling=True)
             self.async_write_ha_state()

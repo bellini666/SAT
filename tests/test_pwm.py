@@ -1062,3 +1062,30 @@ async def test_the_observed_floor_is_forgotten_when_the_heating_burn_stops(
 
     assert pwm.status == PWMStatus.ON
     assert not pwm.floor_observed
+
+
+async def test_an_on_phase_heats_cold_water_with_a_setpoint_below_the_cold_setpoint(
+    hass: HomeAssistant,
+) -> None:
+    entry, climate, coordinator = await setup_climate(
+        hass,
+        {
+            CONF_DYNAMIC_MINIMUM_SETPOINT: True,
+            CONF_DYNAMIC_MINIMUM_SETPOINT_VERSION: DYNAMIC_MINIMUM_SETPOINT_VERSION_2,
+        },
+        {CONF_OVERSHOOT_PROTECTION: True, CONF_MINIMUM_SETPOINT: 10},
+    )
+    await coordinator.async_set_boiler_temperature(15)
+    await climate.async_set_hvac_mode(HVACMode.HEAT)
+    await climate.async_set_target_temperature(22.0)
+
+    with patch.object(
+        type(coordinator), "flame_active", new_callable=PropertyMock, return_value=False
+    ):
+        await climate.async_set_pulse_width_modulation(enabled=True)
+        await climate.async_control_heating_loop()
+
+    assert climate.pwm.status == PWMStatus.ON
+    assert climate.setpoint == 25
+    assert coordinator.device_active
+    assert await hass.config_entries.async_unload(entry.entry_id)

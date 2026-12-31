@@ -6,6 +6,7 @@ import pytest
 from homeassistant.components.climate import HVACMode
 from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
 from homeassistant.data_entry_flow import section
+from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_mqtt_message,
@@ -15,9 +16,12 @@ from pytest_homeassistant.common import (
 
 from custom_components.sat.config_flow import SatFlowHandler
 from custom_components.sat.const import (
+    CONF_DEVICE,
+    CONF_MODE,
     CONF_RADIATORS,
     CONF_ROOMS,
     DOMAIN,
+    MODE_ESPHOME,
     MODE_FAKE,
     MODE_MQTT_OPENTHERM,
 )
@@ -722,4 +726,36 @@ async def test_options_pick_and_clear_the_gas_meter_and_wind_sensor(hass: HomeAs
             expected
         )
 
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_esphome_options_offer_forced_pwm_and_gas_consumption(hass: HomeAssistant) -> None:
+    esphome_entry = MockConfigEntry(domain="esphome")
+    esphome_entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=esphome_entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")},
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={**DEFAULT_USER_DATA, CONF_MODE: MODE_ESPHOME, CONF_DEVICE: device.id},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "system_configuration"}
+    )
+
+    schema = result["data_schema"]
+    assert schema is not None
+    advanced = schema.schema["advanced"]
+    assert isinstance(advanced, section)
+    assert {
+        "force_pulse_width_modulation",
+        "minimum_consumption",
+        "maximum_consumption",
+    } <= {str(key) for key in advanced.schema.schema}
     assert await hass.config_entries.async_unload(entry.entry_id)
