@@ -135,7 +135,7 @@ class SatSerialCoordinator(SatDataUpdateCoordinator):
     @override
     @property
     def return_temperature(self) -> float | None:
-        if (value := self.get(DATA_RETURN_WATER_TEMP)) is not None:
+        if (value := self.get(DATA_RETURN_WATER_TEMP)) is not None and value > 0:
             return float(value)
 
         return super().return_temperature

@@ -1,9 +1,11 @@
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from pyotgw.vars import (
     BOILER,
     DATA_CONTROL_SETPOINT,
+    DATA_RETURN_WATER_TEMP,
     DATA_SLAVE_FLAME_ON,
     OTGW,
     OTGW_ABOUT,
@@ -71,3 +73,24 @@ async def test_serial_entities_are_named_after_the_device(hass: HomeAssistant) -
         state = hass.states.get(entity_id)
         assert state is not None, entity_id
         assert state.attributes["friendly_name"] == name
+
+
+@pytest.mark.parametrize(("reported", "expected"), [(0.0, None), (35.5, 35.5)])
+async def test_only_a_positive_return_temperature_is_reported(
+    hass: HomeAssistant, reported: float, expected: float | None
+) -> None:
+    status = {BOILER: {DATA_RETURN_WATER_TEMP: reported}, OTGW: {}, THERMOSTAT: {}}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={**DEFAULT_USER_DATA, CONF_MODE: MODE_SERIAL, CONF_DEVICE: "socket://otgw:25238"},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch("custom_components.sat.serial.DEFAULT_STATUS", status),
+        patch("custom_components.sat.serial.OpenThermGateway", autospec=True),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.runtime_data.coordinator.boiler.return_temperature == expected

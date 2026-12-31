@@ -96,6 +96,7 @@ class SatDataUpdateCoordinator(DataUpdateCoordinator):
         self._created_at: float = monotonic()
         self._device_on_since: float | None = None
         self._listeners_unsub: Callable[[], None] | None = None
+        self.failed_commands: int = 0
 
         self._options: Mapping[str, Any] = options or {}
         self._config_data: Mapping[str, Any] = config_data
