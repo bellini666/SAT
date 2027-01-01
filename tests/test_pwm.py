@@ -1197,6 +1197,73 @@ async def test_pwm_returns_once_the_lowest_power_reaches_the_request(
     assert boiler.climate.pwm.cycles_this_hour == cycles
 
 
+async def test_a_shortfall_just_over_the_margin_lets_the_boiler_modulate(
+    boiler: SaturatedBoiler,
+) -> None:
+    boiler.flow = 38.4
+    await boiler.setup()
+
+    await boiler.run(10)
+
+    boiler.assert_modulating()
+
+
+async def test_a_sensor_outage_restarts_the_saturation_window(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(7)
+
+    boiler.hass.states.async_set("sensor.test_outside_sensor", "unavailable")
+    await boiler.run(0.5)
+    boiler.hass.states.async_set("sensor.test_outside_sensor", "9.9")
+    await boiler.run(4.5)
+
+    boiler.assert_pwm()
+
+
+async def test_an_offline_gateway_ends_the_modulation(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    with patch.object(SatFakeCoordinator, "online", new_callable=PropertyMock, return_value=False):
+        await boiler.run(0.5)
+    assert not boiler.modulating
+    await boiler.run(0.5)
+
+    boiler.assert_pwm()
+
+
+async def test_releasing_control_while_inputs_are_missing_ends_the_modulation(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.hass.states.async_set("sensor.test_outside_sensor", "unavailable")
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    await boiler.run(1)
+    assert not boiler.modulating
+    boiler.hass.states.async_set("sensor.test_outside_sensor", "9.9")
+    await boiler.run(1)
+
+    boiler.assert_pwm()
+
+
+async def test_the_return_to_pwm_is_logged(
+    boiler: SaturatedBoiler, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    await boiler.setup()
+    await boiler.run(10)
+    assert "No longer modulating" not in caplog.text
+
+    await boiler.end_burn()
+    await boiler.run(1)
+
+    assert caplog.text.count("No longer modulating in place of a saturated duty cycle") == 1
+
+
 async def test_an_interrupted_surplus_keeps_modulating(boiler: SaturatedBoiler) -> None:
     await boiler.setup()
     await boiler.run(10)
