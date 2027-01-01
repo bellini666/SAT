@@ -119,6 +119,7 @@ from .efficiency import REFRESH_INTERVAL as EFFICIENCY_REFRESH_INTERVAL
 from .efficiency import EfficiencyMonitor
 from .entity import SatEntity
 from .errors import Error, Errors
+from .flame import Flame
 from .helpers import convert_time_str_to_seconds, float_value, is_state_stale, state_age_seconds
 from .manufacturers.geminox import Geminox
 from .preheat import PreheatMonitor
@@ -174,6 +175,9 @@ TARGET_CHANGE_SATURATION_WINDOW = timedelta(
 
 # How long the shortfall, and later the surplus, has to last before PWM is left or resumed
 SATURATION_WINDOW_SECONDS = 300
+# Hot water that interrupts the modulation doesn't change the demand, unless it was a while ago
+SATURATION_WINDOW_AFTER_HOT_WATER_SECONDS = 60
+HOT_WATER_INTERRUPTION_EXPIRY_SECONDS = 900
 # A flow this close below the request is normal regulation, not a boiler out of power
 SATURATION_FLOW_MARGIN = 1.5
 
@@ -322,6 +326,9 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         self._modulated_burn: float | None = None
         self._lowest_modulation_level: float | None = None
         self._modulation_level_rose = False
+        # The modulated burn that ended last, and the heating burn that follows its hot water
+        self._ended_modulated_burn: float | None = None
+        self._burn_after_hot_water: float | None = None
         self.control_paused = False
         self.calibration: asyncio.Task[None] | None = None
         self._control_lock = asyncio.Lock()
@@ -1805,10 +1812,12 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             or self._coordinator.flame.on_since != self._modulated_burn
         )
 
-    def _end_saturation_modulation(self, reason: str) -> None:
-        """Hand the boiler back to PWM, which has to saturate for the full window again."""
+    def _end_saturation_modulation(self, reason: str, *, burn_ended: bool = False) -> None:
+        """Hand the boiler back to PWM, which has to saturate again before the next modulation."""
         self._saturated_since = None
         self._demand_met_since = None
+        self._ended_modulated_burn = self._modulated_burn if burn_ended else None
+        self._burn_after_hot_water = None
         if self._modulated_burn is None:
             return
 
@@ -1829,7 +1838,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         elif not self.valves_open:
             self._end_saturation_modulation("no valves are open")
         elif self._modulated_burn_ended:
-            self._end_saturation_modulation("the heating burn ended")
+            self._end_saturation_modulation("the heating burn ended", burn_ended=True)
         elif boiler.status == BoilerStatus.OVERSHOOT_HANDLING:
             self._end_saturation_modulation("the boiler overshoots")
         else:
@@ -1853,8 +1862,36 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             elif monotonic() - self._demand_met_since >= SATURATION_WINDOW_SECONDS:
                 self._end_saturation_modulation("the lowest power reaches the request")
 
+    def _saturation_window_seconds(self) -> int:
+        """Return how long the shortfall has to last in the current burn."""
+        flame = self._coordinator.flame
+        if (
+            self._ended_modulated_burn is None
+            or flame.hot_water_interrupted_burn != self._ended_modulated_burn
+            or flame.hot_water_seen_at is None
+        ):
+            return SATURATION_WINDOW_SECONDS
+
+        # A flame this soon after hot water can still be the tail of the hot water burn
+        since_hot_water = monotonic() - flame.hot_water_seen_at
+        heating = since_hot_water > Flame.HOT_WATER_LEAD_SECONDS
+
+        if since_hot_water > HOT_WATER_INTERRUPTION_EXPIRY_SECONDS or (
+            self._burn_after_hot_water is not None
+            and (not heating or flame.on_since != self._burn_after_hot_water)
+        ):
+            self._ended_modulated_burn = None
+            self._burn_after_hot_water = None
+            return SATURATION_WINDOW_SECONDS
+
+        if heating:
+            self._burn_after_hot_water = flame.on_since
+
+        return SATURATION_WINDOW_AFTER_HOT_WATER_SECONDS
+
     def _detect_saturation(self, calculated_setpoint: float) -> None:
         """Leave PWM while the lowest power of a burn can't reach the request."""
+        window = self._saturation_window_seconds()
         boiler = self._coordinator.boiler
         burn = self._coordinator.flame.on_since
         if (
@@ -1873,7 +1910,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             self._saturated_since = None
         elif self._saturated_since is None or burn > self._saturated_since:
             self._saturated_since = monotonic()
-        elif monotonic() - self._saturated_since >= SATURATION_WINDOW_SECONDS:
+        elif monotonic() - self._saturated_since >= window:
             _LOGGER.info(
                 "The duty cycle is saturated with the flow at %.1f°C and %.1f°C requested, "
                 "letting the boiler modulate.",
@@ -1881,6 +1918,8 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 calculated_setpoint,
             )
             self._saturated_since = None
+            self._ended_modulated_burn = None
+            self._burn_after_hot_water = None
             self._modulated_burn = burn
             self._lowest_modulation_level = boiler.relative_modulation_level
             self._modulation_level_rose = False
@@ -1975,7 +2014,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 self._saturated_since = None
                 self._demand_met_since = None
                 if self._modulated_burn_ended:
-                    self._end_saturation_modulation("the heating burn ended")
+                    self._end_saturation_modulation("the heating burn ended", burn_ended=True)
                     self._setpoint = self.minimum_setpoint_value
                     await self._async_control_relative_modulation(resend=False)
 

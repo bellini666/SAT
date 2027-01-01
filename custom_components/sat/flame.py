@@ -46,6 +46,9 @@ class FlameState:
     last_cut_short_setpoint: float | None
     cut_short_burn_ends: tuple[float, ...]
 
+    hot_water_seen_at: float | None
+    hot_water_interrupted_burn: float | None
+
 
 class Flame:
     """Tracks boiler flame on/off, maintains rolling statistics, and classifies health."""
@@ -112,6 +115,7 @@ class Flame:
 
         self._has_completed_first_cycle: bool = False
         self._flame_on_monotonic: float | None = None
+        self._burn_started_monotonic: float | None = None
         self._flame_off_monotonic: float | None = None
         self._burn_ended_monotonic: float | None = None
         self._demand_since_monotonic: float | None = None
@@ -126,6 +130,7 @@ class Flame:
         self._burn_relit_warm: bool = False
         self._burn_highest_setpoint: float | None = None
         self._hot_water_seen_monotonic: float | None = None
+        self._hot_water_interrupted_burn: float | None = None
         self._burn_setpoint: float | None = None
         self._last_cut_short_peak_flow: float | None = None
         self._last_cut_short_setpoint: float | None = None
@@ -264,6 +269,15 @@ class Flame:
         return tuple(ended for ended, cut_short in self._pwm_burns_cut_short if cut_short)
 
     @property
+    def hot_water_seen_at(self) -> float | None:
+        return self._hot_water_seen_monotonic
+
+    @property
+    def hot_water_interrupted_burn(self) -> float | None:
+        """Start of the first burn hot water took over since a burn was last exempted from PWM."""
+        return self._hot_water_interrupted_burn
+
+    @property
     def cycles_last_hour(self) -> float:
         return self._cycles_per_hour(monotonic())
 
@@ -282,8 +296,9 @@ class Flame:
         return count
 
     def exempt_burn_from_pwm(self) -> None:
-        """Stop judging the current burn by the ON time PWM planned for it."""
+        """Stop judging the burn by PWM's planned ON time, and watch for hot water."""
         self._pwm_planned_on_seconds = None
+        self._hot_water_interrupted_burn = None
 
     def update(self, boiler_state: BoilerState, pwm_state: PWMState | None = None) -> None:
 
@@ -297,6 +312,21 @@ class Flame:
         currently_active = bool(boiler_state.flame_active)
         previously_active = self._is_flame_active_internal()
         elapsed = max(0.0, now - self._last_update_monotonic)
+
+        # The flame can go out a few seconds before the boiler reports hot water
+        if (
+            boiler_state.hot_water_active
+            and not (self._last_boiler_state and self._last_boiler_state.hot_water_active)
+            and self._hot_water_interrupted_burn is None
+            and (
+                self._flame_on_monotonic is not None
+                or (
+                    self._burn_ended_monotonic is not None
+                    and now - self._burn_ended_monotonic <= self.HOT_WATER_LEAD_SECONDS
+                )
+            )
+        ):
+            self._hot_water_interrupted_burn = self._burn_started_monotonic
 
         # Update internal state tracking
         self._last_boiler_state = boiler_state
@@ -365,7 +395,7 @@ class Flame:
                 self._burn_ended_monotonic is not None
                 and now - self._burn_ended_monotonic < self.WARM_RELIGHT_SECONDS
             )
-            self._flame_on_monotonic = now
+            self._flame_on_monotonic = self._burn_started_monotonic = now
             self._flame_off_monotonic = None
             self._burn_peak_flow = boiler_state.flow_temperature
             self._burn_peak_monotonic = now

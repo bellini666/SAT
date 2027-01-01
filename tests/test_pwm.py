@@ -1013,6 +1013,17 @@ class SaturatedBoiler:
 
         return modulated
 
+    async def modulate(self) -> None:
+        await self.setup()
+        await self.run(10)
+        self.assert_modulating()
+
+    async def serve_hot_water(self) -> None:
+        self.hot_water = True
+        await self.run(2)
+        assert not self.modulating
+        self.hot_water = False
+
     async def end_burn(self) -> None:
         await self.coordinator.async_set_heater_state(DeviceState.OFF)
         self.coordinator.async_update_listeners()
@@ -1321,9 +1332,133 @@ async def test_hot_water_ends_the_modulation(boiler: SaturatedBoiler) -> None:
     assert not boiler.modulating
     assert boiler.coordinator.setpoint == 42
     boiler.hot_water = False
-    await boiler.run(7.5)
-
+    await boiler.run(4.5)
     boiler.assert_pwm()
+    await boiler.run(0.5)
+
+    boiler.assert_modulating()
+
+
+async def test_hot_water_reported_after_the_flame_went_out_shortens_the_next_window(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.modulate()
+
+    await boiler.end_burn()
+    boiler.freezer.tick(timedelta(seconds=5))
+    await boiler.climate.async_control_heating_loop()
+    assert not boiler.modulating
+    assert boiler.coordinator.setpoint == 42
+    await boiler.end_burn()
+    boiler.freezer.tick(timedelta(seconds=5))
+    boiler.hot_water = True
+    boiler.coordinator.async_update_listeners()
+    await boiler.serve_hot_water()
+    await boiler.run(4.5)
+    boiler.assert_pwm()
+    await boiler.run(0.5)
+
+    boiler.assert_modulating()
+
+
+async def test_a_burn_that_ends_without_hot_water_keeps_the_full_window(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.modulate()
+
+    await boiler.end_burn()
+    await boiler.run(8.5)
+    boiler.assert_pwm()
+    await boiler.run(1)
+
+    boiler.assert_modulating()
+
+
+@pytest.mark.parametrize("hot_water", [False, True], ids=["alone", "then_hot_water"])
+@pytest.mark.parametrize("ending", ["overshoot", "demand_met"])
+async def test_other_endings_keep_the_full_window(
+    boiler: SaturatedBoiler, ending: str, hot_water: bool
+) -> None:
+    await boiler.modulate()
+
+    if ending == "overshoot":
+        with patch.object(
+            SatFakeCoordinator,
+            "device_status",
+            new_callable=PropertyMock,
+            return_value=BoilerStatus.OVERSHOOT_HANDLING,
+        ):
+            await boiler.run(0.5)
+    else:
+        boiler.flow = 42.0
+        await boiler.run(5.5)
+    boiler.assert_pwm()
+    boiler.flow = 37.5
+    if hot_water:
+        await boiler.serve_hot_water()
+    await boiler.run(8)
+    boiler.assert_pwm()
+    await boiler.run(1)
+
+    boiler.assert_modulating()
+
+
+async def test_the_short_window_after_hot_water_expires(boiler: SaturatedBoiler) -> None:
+    await boiler.modulate()
+    await boiler.serve_hot_water()
+
+    boiler.flow = 40.0
+    await boiler.run(15)
+    boiler.flow = 37.5
+    await boiler.run(5)
+    boiler.assert_pwm()
+    await boiler.run(0.5)
+
+    boiler.assert_modulating()
+
+
+@pytest.mark.parametrize("ending", ["burn_ends", "hot_water"])
+async def test_the_short_window_covers_only_the_first_burn_after_hot_water(
+    boiler: SaturatedBoiler, ending: str
+) -> None:
+    await boiler.modulate()
+    await boiler.serve_hot_water()
+    await boiler.run(2)
+
+    if ending == "hot_water":
+        await boiler.serve_hot_water()
+    else:
+        await boiler.end_burn()
+    await boiler.run(8)
+    boiler.assert_pwm()
+    await boiler.run(1.5)
+
+    boiler.assert_modulating()
+
+
+async def test_every_hot_water_interruption_is_judged_on_its_own(boiler: SaturatedBoiler) -> None:
+    await boiler.modulate()
+    for _ in range(2):
+        await boiler.serve_hot_water()
+        await boiler.run(5)
+        boiler.assert_modulating()
+
+    await boiler.end_burn()
+    await boiler.run(8.5)
+    boiler.assert_pwm()
+    await boiler.run(1)
+
+    boiler.assert_modulating()
+
+
+async def test_the_short_window_survives_repeated_hot_water(boiler: SaturatedBoiler) -> None:
+    await boiler.modulate()
+    await boiler.serve_hot_water()
+    await boiler.run(0.5)
+    await boiler.serve_hot_water()
+    await boiler.run(5)
+
+    boiler.assert_modulating()
 
 
 async def test_an_overshoot_ends_the_modulation_without_a_cut_short_burn(

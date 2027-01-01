@@ -102,7 +102,7 @@ When the water temperature SAT wants is below what the boiler can hold, it switc
 
 The low water temperature it runs at is the **overshoot protection value**, which [calibration](#calibration) measures.
 
-In cold weather, the lowest power can be too little to reach that value, and the water stays below the temperature SAT wants even with the burner always on. After 5 minutes of that, SAT lets the boiler raise its power until the lowest power is enough again or the burn ends, then goes back to cycles. The `saturation_modulation_active` attribute of the thermostat shows when this happens. It needs a boiler whose power SAT can limit, and doesn't apply with a dynamic minimum setpoint or Force Pulse Width Modulation.
+In cold weather, the lowest power can be too little to reach that value, and the water stays below the temperature SAT wants even with the burner always on. After 5 minutes of that, SAT lets the boiler raise its power until the lowest power is enough again or the burn ends, then goes back to cycles. If hot water interrupted it, the next burn only needs 1 minute instead of 5. The `saturation_modulation_active` attribute of the thermostat shows when this happens. It needs a boiler whose power SAT can limit, and doesn't apply with a dynamic minimum setpoint or Force Pulse Width Modulation.
 
 The on/off thermostat (switch, valve or input_boolean) always works this way, since it can't set a water temperature.
 

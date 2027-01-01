@@ -239,6 +239,8 @@ class SatDataUpdateCoordinator(DataUpdateCoordinator):
             last_cut_short_peak_flow=self._flame.last_cut_short_peak_flow,
             last_cut_short_setpoint=self._flame.last_cut_short_setpoint,
             cut_short_burn_ends=self._flame.cut_short_burn_ends,
+            hot_water_seen_at=self._flame.hot_water_seen_at,
+            hot_water_interrupted_burn=self._flame.hot_water_interrupted_burn,
         )
 
     @property
