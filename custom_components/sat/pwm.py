@@ -163,6 +163,11 @@ class PWM:
         self._waiting_for_flame_on = False
         self._flame_on_at = None
 
+    def resume(self) -> None:
+        """Put PWM in the ON phase without counting a new cycle."""
+        self.reset()
+        self._status = PWMStatus.ON
+
     async def update(
         self, boiler: BoilerState, flame: FlameState, requested_setpoint: float | None
     ) -> None:
