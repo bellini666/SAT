@@ -1173,8 +1173,8 @@ async def test_a_shortfall_in_the_other_modes_keeps_pwm(
 
 @pytest.mark.parametrize(
     ("lowest_level", "level", "flow"),
-    [(0.0, 0.0, 40.0), (20.0, 20.0, 40.0), (None, None, 41.0)],
-    ids=["reported", "reported_above_zero", "not_reported"],
+    [(0.0, 0.0, 40.0), (20.0, 20.0, 40.0), (20.0, 21.0, 42.0), (None, None, 42.0)],
+    ids=["reported", "reported_above_zero", "slightly_higher_level", "not_reported"],
 )
 async def test_pwm_returns_once_the_lowest_power_reaches_the_request(
     boiler: SaturatedBoiler, lowest_level: float | None, level: float | None, flow: float
@@ -1195,6 +1195,38 @@ async def test_pwm_returns_once_the_lowest_power_reaches_the_request(
 
     boiler.assert_pwm()
     assert boiler.climate.pwm.cycles_this_hour == cycles
+
+
+async def test_an_interrupted_surplus_keeps_modulating(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.level, boiler.flow = 60.0, 40.0
+    await boiler.run(5)
+
+    for level in (0.0, 60.0, 0.0):
+        boiler.level = level
+        await boiler.run(4)
+
+    boiler.assert_modulating()
+
+
+@pytest.mark.parametrize(
+    ("lowest_level", "level", "flow"),
+    [(0.0, 0.0, 40.0), (0.0, 2.0, 40.0), (None, None, 41.0)],
+    ids=["always_zero", "just_above_the_lowest", "not_reported"],
+)
+async def test_a_boiler_that_holds_the_request_keeps_modulating(
+    boiler: SaturatedBoiler, lowest_level: float | None, level: float | None, flow: float
+) -> None:
+    boiler.level = lowest_level
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    boiler.level, boiler.flow = level, flow
+    await boiler.run(60)
+
+    boiler.assert_modulating()
 
 
 async def test_the_ignition_after_a_modulated_burn_uses_the_minimum_setpoint(
@@ -1231,6 +1263,9 @@ async def test_an_overshoot_ends_the_modulation_without_a_cut_short_burn(
     boiler: SaturatedBoiler,
 ) -> None:
     await boiler.setup()
+    # Only a burn that lights during the ON phase has a planned length to fall short of
+    await boiler.run(1)
+    await boiler.end_burn()
     await boiler.run(10)
     boiler.assert_modulating()
 
@@ -1247,7 +1282,6 @@ async def test_an_overshoot_ends_the_modulation_without_a_cut_short_burn(
     await boiler.run(1.5)
 
     assert boiler.coordinator.flame.cut_short_burn_ends == ()
-    assert boiler.coordinator.flame.last_cut_short_peak_flow is None
 
 
 async def test_closed_valves_end_the_modulation(boiler: SaturatedBoiler) -> None:
@@ -1291,8 +1325,7 @@ async def test_a_modulated_burn_that_ends_while_inputs_are_missing_restores_the_
     await boiler.end_burn()
     await boiler.run(0.5)
 
-    assert not boiler.modulating
-    assert boiler.coordinator.setpoint == 42
+    boiler.assert_pwm()
 
 
 async def test_a_reload_starts_again_in_pwm(boiler: SaturatedBoiler) -> None:

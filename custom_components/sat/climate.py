@@ -62,8 +62,8 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
 from .area import SENSOR_TEMPERATURE_ID, Areas, is_heating_blocked
-from .boiler import EXCEED_SETPOINT_MARGIN
 from .const import (
+    BOILER_DEADBAND,
     COLD_SETPOINT,
     CONF_CLIMATE_VALVE_OFFSET,
     CONF_DEFAULT_HVAC_MODE,
@@ -174,7 +174,7 @@ TARGET_CHANGE_SATURATION_WINDOW = timedelta(
 
 # How long the shortfall, and later the surplus, has to last before PWM is left or resumed
 SATURATION_WINDOW_SECONDS = 300
-# Well below the request to leave PWM, at or above it to return, so the two can't alternate
+# A flow this close below the request is normal regulation, not a boiler out of power
 SATURATION_FLOW_MARGIN = 1.5
 
 INSIDE_FALLBACK_DELAY = timedelta(minutes=2)
@@ -321,6 +321,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         # When the burn that modulates instead of PWM started, and its level at the lowest power
         self._modulated_burn: float | None = None
         self._lowest_modulation_level: float | None = None
+        self._modulation_level_rose = False
         self.control_paused = False
         self.calibration: asyncio.Task[None] | None = None
         self._control_lock = asyncio.Lock()
@@ -1832,16 +1833,18 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
         elif boiler.status == BoilerStatus.OVERSHOOT_HANDLING:
             self._end_saturation_modulation("the boiler overshoots")
         else:
-            if boiler.flow_temperature is None:
-                demand_met = False
-            elif boiler.relative_modulation_level is None or self._lowest_modulation_level is None:
-                # A boiler that can go lower holds the setpoint, so a surplus means it can't
-                demand_met = boiler.flow_temperature >= calculated_setpoint + EXCEED_SETPOINT_MARGIN
-            else:
-                demand_met = (
-                    boiler.relative_modulation_level <= self._lowest_modulation_level
-                    and boiler.flow_temperature >= calculated_setpoint
-                )
+            level, lowest_level = boiler.relative_modulation_level, self._lowest_modulation_level
+            at_lowest_level = False
+            if level is not None and lowest_level is not None:
+                self._modulation_level_rose |= level > lowest_level
+                at_lowest_level = self._modulation_level_rose and level <= lowest_level
+
+            # Without a level that follows the power, only a flow the boiler can't bring down to
+            # its setpoint shows that it runs at its lowest power
+            demand_met = boiler.flow_temperature is not None and (
+                boiler.flow_temperature
+                >= calculated_setpoint + (0.0 if at_lowest_level else BOILER_DEADBAND)
+            )
 
             if not demand_met:
                 self._demand_met_since = None
@@ -1851,7 +1854,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 self._end_saturation_modulation("the lowest power reaches the request")
 
     def _detect_saturation(self, calculated_setpoint: float) -> None:
-        """Leave PWM for the rest of a burn whose lowest power can't reach the request."""
+        """Leave PWM while the lowest power of a burn can't reach the request."""
         boiler = self._coordinator.boiler
         burn = self._coordinator.flame.on_since
         if (
@@ -1880,6 +1883,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
             self._saturated_since = None
             self._modulated_burn = burn
             self._lowest_modulation_level = boiler.relative_modulation_level
+            self._modulation_level_rose = False
             self._coordinator.exempt_burn_from_pwm()
             self.pwm.reset()
 
@@ -1973,6 +1977,7 @@ class SatClimate(SatEntity, ClimateEntity, RestoreEntity):
                 if self._modulated_burn_ended:
                     self._end_saturation_modulation("the heating burn ended")
                     self._setpoint = self.minimum_setpoint_value
+                    await self._async_control_relative_modulation(resend=False)
 
                 # The gateway hands the boiler back to the room thermostat
                 # when the override is not refreshed

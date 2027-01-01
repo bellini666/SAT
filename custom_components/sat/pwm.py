@@ -164,10 +164,7 @@ class PWM:
         self._flame_on_at = None
 
     def resume(self) -> None:
-        """Continue the ON phase of a burn that ran outside PWM.
-
-        The cycle was counted when that burn started, so the hourly limit can't end it here.
-        """
+        """Put PWM in the ON phase without counting a new cycle."""
         self.reset()
         self._status = PWMStatus.ON
 
