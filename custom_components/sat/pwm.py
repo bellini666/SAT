@@ -163,6 +163,14 @@ class PWM:
         self._waiting_for_flame_on = False
         self._flame_on_at = None
 
+    def resume(self) -> None:
+        """Continue the ON phase of a burn that ran outside PWM.
+
+        The cycle was counted when that burn started, so the hourly limit can't end it here.
+        """
+        self.reset()
+        self._status = PWMStatus.ON
+
     async def update(
         self, boiler: BoilerState, flame: FlameState, requested_setpoint: float | None
     ) -> None:

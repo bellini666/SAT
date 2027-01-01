@@ -1,8 +1,10 @@
 """Tests for Pulse Width Modulation state handling in the climate."""
 
 import logging
+import math
 from dataclasses import replace
 from datetime import timedelta
+from itertools import pairwise
 from time import time
 from typing import TYPE_CHECKING, Any, Literal, TypeIs
 from unittest.mock import PropertyMock, patch
@@ -39,6 +41,8 @@ from custom_components.sat.pwm import PWM, CycleConfig
 from tests.const import DEFAULT_USER_DATA
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
     from freezegun.api import FrozenDateTimeFactory
     from homeassistant.core import HomeAssistant
 
@@ -967,6 +971,383 @@ async def test_a_saturated_duty_cycle_long_after_a_target_change_keeps_pwm(
     assert climate.pwm.duty_cycle[1] == 0
     assert climate.pwm.enabled
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+RADIATOR = {"temperature": 21.0, "current_temperature": 20.8}
+
+
+class SaturatedBoiler:
+    """A boiler whose flow settles at 37.5 °C at its lowest power, asked for 40 °C."""
+
+    def __init__(self, hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+        self.hass = hass
+        self.freezer = freezer
+        self.request = 40.0
+        self.flow = 37.5
+        self.level: float | None = 0.0
+        self.hot_water = False
+
+    async def setup(self, options: dict[str, Any] | None = None) -> None:
+        self.hass.states.async_set(
+            "climate.radiator", HVACMode.HEAT, {"hvac_action": "heating", **RADIATOR}
+        )
+        self.entry, self.climate, self.coordinator = await setup_climate(
+            self.hass,
+            options or {},
+            {CONF_MINIMUM_SETPOINT: 42, CONF_RADIATORS: ["climate.radiator"]},
+        )
+        self.coordinator.config.supports_relative_modulation_management = True
+        await self.climate.async_set_hvac_mode(HVACMode.HEAT)
+
+    async def run(
+        self, minutes: float, before_step: Callable[[], None] = lambda: None
+    ) -> list[bool]:
+        """Run the control loop every 30 s and return whether each step modulated."""
+        modulated = []
+        for _ in range(int(minutes * 2)):
+            self.freezer.tick(timedelta(seconds=30))
+            before_step()
+            await self.coordinator.async_set_boiler_temperature(self.flow)
+            await self.climate.async_control_heating_loop()
+            modulated.append(self.modulating)
+
+        return modulated
+
+    async def end_burn(self) -> None:
+        await self.coordinator.async_set_heater_state(DeviceState.OFF)
+        self.coordinator.async_update_listeners()
+
+    @property
+    def modulating(self) -> bool:
+        assert self.climate.extra_state_attributes is not None
+        return self.climate.extra_state_attributes["saturation_modulation_active"] is True
+
+    def assert_modulating(self) -> None:
+        assert self.modulating
+        assert not self.climate.pulse_width_modulation_enabled
+        assert self.coordinator.setpoint == self.request
+        assert self.coordinator.control_max_relative_modulation == 100
+
+    def assert_pwm(self) -> None:
+        assert not self.modulating
+        assert self.climate.pulse_width_modulation_enabled
+        assert self.climate.pwm.status == PWMStatus.ON
+        assert self.coordinator.setpoint == 42
+        assert self.coordinator.control_max_relative_modulation == 0
+
+
+@pytest.fixture
+def boiler(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> Generator[SaturatedBoiler]:
+    boiler = SaturatedBoiler(hass, freezer)
+
+    with (
+        patch.object(
+            SatClimate,
+            "requested_setpoint",
+            new_callable=PropertyMock,
+            side_effect=lambda: boiler.request,
+        ),
+        patch.object(
+            SatFakeCoordinator,
+            "relative_modulation_value",
+            new_callable=PropertyMock,
+            side_effect=lambda: boiler.level,
+        ),
+        patch.object(
+            SatFakeCoordinator,
+            "hot_water_active",
+            new_callable=PropertyMock,
+            side_effect=lambda: boiler.hot_water,
+        ),
+    ):
+        yield boiler
+
+
+async def test_a_shortfall_at_the_lowest_power_lets_the_boiler_modulate(
+    boiler: SaturatedBoiler, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    await boiler.setup()
+
+    await boiler.run(8)
+    boiler.assert_pwm()
+    await boiler.run(1.5)
+
+    boiler.assert_modulating()
+    assert caplog.text.count("letting the boiler modulate") == 1
+
+
+async def test_an_interrupted_shortfall_keeps_pwm(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(7)
+
+    boiler.flow = 39.0
+    await boiler.run(0.5)
+    boiler.flow = 37.5
+    await boiler.run(4.5)
+
+    boiler.assert_pwm()
+
+
+async def test_a_saturated_duty_cycle_that_reaches_the_request_keeps_pwm(
+    boiler: SaturatedBoiler,
+) -> None:
+    boiler.flow = 40.0
+    await boiler.setup()
+
+    await boiler.run(30)
+
+    assert boiler.climate.pwm.duty_cycle is not None
+    assert boiler.climate.pwm.duty_cycle[1] == 0
+    boiler.assert_pwm()
+
+
+async def test_a_cold_start_keeps_pwm(boiler: SaturatedBoiler) -> None:
+    boiler.flow = 30.0
+    await boiler.setup()
+    await boiler.run(3)
+
+    boiler.flow = 40.0
+    await boiler.run(10)
+
+    boiler.assert_pwm()
+
+
+async def test_hot_water_restarts_the_saturation_window(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(7)
+
+    boiler.hot_water = True
+    await boiler.run(2)
+    assert not boiler.modulating
+    assert boiler.coordinator.setpoint == 42
+    boiler.hot_water = False
+    await boiler.run(7.5)
+
+    boiler.assert_pwm()
+
+
+async def test_a_relight_between_two_control_loops_restarts_the_saturation_window(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.setup()
+    await boiler.run(7)
+
+    await boiler.end_burn()
+    await boiler.coordinator.async_set_heater_state(DeviceState.ON)
+    boiler.coordinator.async_update_listeners()
+    await boiler.run(4.5)
+
+    boiler.assert_pwm()
+
+
+async def test_a_boiler_without_a_modulation_cap_keeps_pwm(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    boiler.coordinator.config.supports_relative_modulation_management = False
+
+    await boiler.run(15)
+
+    assert not boiler.modulating
+    assert boiler.coordinator.setpoint == 42
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {CONF_FORCE_PULSE_WIDTH_MODULATION: True},
+        {CONF_DYNAMIC_MINIMUM_SETPOINT: True, CONF_DYNAMIC_MINIMUM_SETPOINT_VERSION: 1},
+        {CONF_DYNAMIC_MINIMUM_SETPOINT: True, CONF_DYNAMIC_MINIMUM_SETPOINT_VERSION: 2},
+    ],
+    ids=["forced", "dynamic_v1", "dynamic_v2"],
+)
+async def test_a_shortfall_in_the_other_modes_keeps_pwm(
+    boiler: SaturatedBoiler, options: dict[str, Any]
+) -> None:
+    await boiler.setup(options)
+    await boiler.climate.async_set_pulse_width_modulation(enabled=True)
+
+    await boiler.run(15)
+
+    boiler.assert_pwm()
+
+
+@pytest.mark.parametrize(
+    ("lowest_level", "level", "flow"),
+    [(0.0, 0.0, 40.0), (20.0, 20.0, 40.0), (None, None, 41.0)],
+    ids=["reported", "reported_above_zero", "not_reported"],
+)
+async def test_pwm_returns_once_the_lowest_power_reaches_the_request(
+    boiler: SaturatedBoiler, lowest_level: float | None, level: float | None, flow: float
+) -> None:
+    boiler.level = lowest_level
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.level = 60.0 if lowest_level is not None else None
+    boiler.flow = 40.0
+    await boiler.run(20)
+    boiler.assert_modulating()
+    cycles = boiler.climate.pwm.cycles_this_hour
+
+    boiler.level, boiler.flow = level, flow
+    await boiler.run(5)
+    boiler.assert_modulating()
+    await boiler.run(0.5)
+
+    boiler.assert_pwm()
+    assert boiler.climate.pwm.cycles_this_hour == cycles
+
+
+async def test_the_ignition_after_a_modulated_burn_uses_the_minimum_setpoint(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    await boiler.end_burn()
+    await boiler.run(0.5)
+    boiler.assert_pwm()
+    await boiler.run(7.5)
+
+    boiler.assert_pwm()
+
+
+async def test_hot_water_ends_the_modulation(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    boiler.hot_water = True
+    await boiler.run(0.5)
+    assert not boiler.modulating
+    assert boiler.coordinator.setpoint == 42
+    boiler.hot_water = False
+    await boiler.run(7.5)
+
+    boiler.assert_pwm()
+
+
+async def test_an_overshoot_ends_the_modulation_without_a_cut_short_burn(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    boiler.flow = 47.0
+    with patch.object(
+        SatFakeCoordinator,
+        "device_status",
+        new_callable=PropertyMock,
+        return_value=BoilerStatus.OVERSHOOT_HANDLING,
+    ):
+        await boiler.run(0.5)
+    boiler.assert_pwm()
+    await boiler.end_burn()
+    await boiler.run(1.5)
+
+    assert boiler.coordinator.flame.cut_short_burn_ends == ()
+    assert boiler.coordinator.flame.last_cut_short_peak_flow is None
+
+
+async def test_closed_valves_end_the_modulation(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    boiler.hass.states.async_set(
+        "climate.radiator", HVACMode.HEAT, {"hvac_action": "idle", **RADIATOR}
+    )
+    await boiler.run(0.5)
+
+    assert not boiler.modulating
+    assert boiler.climate.pwm.status == PWMStatus.OFF
+    assert boiler.coordinator.setpoint == MINIMUM_SETPOINT
+
+
+async def test_switching_the_heating_off_ends_the_modulation(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    await boiler.climate.async_set_hvac_mode(HVACMode.OFF)
+    assert not boiler.modulating
+    await boiler.climate.async_set_hvac_mode(HVACMode.HEAT)
+    await boiler.run(1)
+
+    boiler.assert_pwm()
+
+
+async def test_a_modulated_burn_that_ends_while_inputs_are_missing_restores_the_minimum_setpoint(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    boiler.hass.states.async_set("sensor.test_outside_sensor", "unavailable")
+    await boiler.run(0.5)
+    assert boiler.coordinator.setpoint == boiler.request
+    await boiler.end_burn()
+    await boiler.run(0.5)
+
+    assert not boiler.modulating
+    assert boiler.coordinator.setpoint == 42
+
+
+async def test_a_reload_starts_again_in_pwm(boiler: SaturatedBoiler) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    assert await boiler.hass.config_entries.async_reload(boiler.entry.entry_id)
+    await boiler.hass.async_block_till_done()
+    boiler.climate = boiler.entry.runtime_data.climate
+    boiler.coordinator = boiler.entry.runtime_data.coordinator
+    boiler.coordinator.config.supports_relative_modulation_management = True
+    await boiler.run(1)
+
+    boiler.assert_pwm()
+
+
+async def test_a_request_above_the_pwm_range_follows_the_existing_path(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.setup()
+    await boiler.run(10)
+    boiler.assert_modulating()
+
+    boiler.request = 46.0
+    await boiler.run(20)
+    assert not boiler.modulating
+    assert not boiler.climate.pulse_width_modulation_enabled
+    assert boiler.coordinator.control_max_relative_modulation == 100
+
+    boiler.request = 40.0
+    await boiler.run(10)
+
+    assert boiler.climate.pulse_width_modulation_enabled
+
+
+async def test_demand_hovering_around_the_threshold_does_not_switch_rapidly(
+    boiler: SaturatedBoiler,
+) -> None:
+    await boiler.setup()
+    started = boiler.freezer.time_to_freeze
+
+    def follow_demand() -> None:
+        elapsed = (boiler.freezer.time_to_freeze - started).total_seconds()
+        boiler.request = round(39.0 + 2.0 * math.sin(elapsed / 1800 * math.tau), 1)
+        capped = boiler.coordinator.control_max_relative_modulation == 0
+        boiler.flow = 37.5 if capped else max(37.5, boiler.coordinator.setpoint or 0.0)
+        boiler.level = 0.0 if boiler.flow == 37.5 else 20.0
+
+    modulated = await boiler.run(60, follow_demand)
+
+    switches = [i for i in range(1, len(modulated)) if modulated[i] != modulated[i - 1]]
+    assert switches
+    assert all(later - earlier >= 10 for earlier, later in pairwise(switches))
+    assert boiler.climate.pwm.cycles_this_hour <= 1
 
 
 async def test_no_demand_while_waiting_for_the_flame_ends_the_phase(hass: HomeAssistant) -> None:

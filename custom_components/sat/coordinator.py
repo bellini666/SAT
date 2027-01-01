@@ -228,6 +228,7 @@ class SatDataUpdateCoordinator(DataUpdateCoordinator):
             is_active=self._flame.is_active,
             is_inactive=self._flame.is_inactive,
             health_status=self._flame.health_status,
+            on_since=self._flame.on_since,
             latest_on_time_seconds=self._flame.latest_on_time_seconds,
             average_on_time_seconds=self._flame.average_on_time_seconds,
             last_cycle_duration_seconds=self._flame.last_cycle_duration_seconds,
@@ -478,6 +479,10 @@ class SatDataUpdateCoordinator(DataUpdateCoordinator):
         # upgrade if outages turn out to be long
         if self.online and self.flame_reported:
             self._flame.update(boiler_state=self.boiler, pwm_state=pwm_state)
+
+    def exempt_burn_from_pwm(self) -> None:
+        """Stop judging the current burn by the ON time PWM planned for it."""
+        self._flame.exempt_burn_from_pwm()
 
     async def async_control_heating_loop(
         self, pwm_state: PWMState | None = None, _time: datetime | None = None

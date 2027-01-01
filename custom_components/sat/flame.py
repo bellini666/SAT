@@ -32,6 +32,7 @@ class FlameState:
     is_inactive: bool
     health_status: FlameStatus
 
+    on_since: float | None
     latest_on_time_seconds: float | None
     average_on_time_seconds: float | None
     last_cycle_duration_seconds: float | None
@@ -279,6 +280,10 @@ class Flame:
     def sample_count_4h(self) -> int:
         _, count = self._median_on_duration(monotonic())
         return count
+
+    def exempt_burn_from_pwm(self) -> None:
+        """Stop judging the current burn by the ON time PWM planned for it."""
+        self._pwm_planned_on_seconds = None
 
     def update(self, boiler_state: BoilerState, pwm_state: PWMState | None = None) -> None:
 
